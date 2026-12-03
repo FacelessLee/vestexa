@@ -8,7 +8,6 @@ import {
   createUserInvestment,
   getUserById,
 } from '../../lib/storage';
-import { processRoiAccruals } from '../../lib/roiEngine';
 import { processReferralCommission } from '../../lib/referralEngine';
 
 interface InvestmentsSectionProps {
@@ -31,7 +30,6 @@ export const InvestmentsSection: React.FC<InvestmentsSectionProps> = ({
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
-  const [isProcessingAccrual, setIsProcessingAccrual] = useState(false);
 
   useEffect(() => {
     loadData();
@@ -106,25 +104,6 @@ export const InvestmentsSection: React.FC<InvestmentsSectionProps> = ({
     setTimeout(() => setSuccessMsg(''), 5000);
   };
 
-  const handleSimulateRoi = () => {
-    setIsProcessingAccrual(true);
-    try {
-      const res = processRoiAccruals({ forceAccelerated: true });
-      loadData();
-      onUserUpdate();
-      if (res.processedCount > 0) {
-        setSuccessMsg(`Accelerated yield applied! Earned +${formatCurrency(res.totalEarnedAmount)} across ${res.processedCount} active position(s).`);
-      } else {
-        setSuccessMsg('Yield engine checked. All active returns are up-to-date.');
-      }
-      setTimeout(() => setSuccessMsg(''), 5000);
-    } catch {
-      setErrorMsg('Failed to run yield engine calculation.');
-    } finally {
-      setIsProcessingAccrual(false);
-    }
-  };
-
   const activeInvestments = investments.filter(i => i.status === 'active');
   const totalActiveInvested = activeInvestments.reduce((acc, curr) => acc + curr.amount, 0);
   const totalRoiEarned = investments.reduce((acc, curr) => acc + (curr.totalEarned || 0), 0) + (user.roi || 0);
@@ -143,23 +122,6 @@ export const InvestmentsSection: React.FC<InvestmentsSectionProps> = ({
             Subscribe to automated algorithmic yield portfolios with guaranteed ROI intervals.
           </p>
         </div>
-
-        {/* Accelerate Yield Demo CTA */}
-        <button
-          onClick={handleSimulateRoi}
-          disabled={isProcessingAccrual || activeInvestments.length === 0}
-          title="Run instantaneous demo ROI simulation cycle"
-          className={`px-5 py-2.5 rounded-full font-display text-xs font-bold transition-all shadow-pill flex items-center gap-2 self-start md:self-auto ${
-            activeInvestments.length === 0
-              ? 'opacity-50 cursor-not-allowed bg-gray-700 text-gray-400'
-              : 'bg-gradient-to-r from-amber-500 to-vestexa-coral text-white hover:opacity-95'
-          }`}
-        >
-          <span className={`material-symbols-outlined text-base ${isProcessingAccrual ? 'animate-spin' : ''}`}>
-            {isProcessingAccrual ? 'sync' : 'bolt'}
-          </span>
-          {isProcessingAccrual ? 'Simulating Returns...' : 'Accelerate Yield (Demo Ticker)'}
-        </button>
       </div>
 
       {/* Success Notification Banner */}

@@ -370,7 +370,6 @@ export async function liftUserRestrictionInSupabase(userIds: string[] | string):
           restricted_at: null,
           restricted_by: null,
           restriction_ref: null,
-          transfer_restriction: null,
         })
         .eq('id', rawId);
       if (error) {
