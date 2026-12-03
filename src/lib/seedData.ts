@@ -280,6 +280,7 @@ export function seedDemoData(): void {
   const newSeedTxns = [...stonebridgeTxns, ...billTxns].map((t, i) => ({
     ...t,
     id: `seed-${Date.now()}-${i}`,
+    source: 'demo' as const,
     createdAt: new Date().toISOString(),
   }));
 

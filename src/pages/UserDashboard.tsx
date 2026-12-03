@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { getTransactionsByUserId, getUserInvestments, updateUserProfile, getNotifications, changeUserPassword, changeUserPin } from '../lib/storage';
+import { getTransactionHistoryByUserId, getUserInvestments, updateUserProfile, getNotifications, changeUserPassword, changeUserPin } from '../lib/storage';
 import { getBtcPrice, usdToBtc } from '../lib/btcPrice';
 import { compressImage } from '../lib/imageCompressor';
 import type { Transaction, QuickTransferContact } from '../lib/storage';
@@ -117,11 +117,11 @@ export const UserDashboard: React.FC = () => {
       return;
     }
     refreshUser();
-  }, [user, navigate]);
+  }, [user?.id, user?.pinstatus, navigate, refreshUser]);
 
   useEffect(() => {
     if (user) {
-      setTransactions(getTransactionsByUserId(user.id));
+      setTransactions(getTransactionHistoryByUserId(user.id));
       setPhoneNumber(user.phoneNumber || '');
       setAddress(user.address || '');
       setSsn(user.ssn || '');
@@ -144,19 +144,21 @@ export const UserDashboard: React.FC = () => {
   // Poll for transaction updates every 3 seconds
   useEffect(() => {
     if (!user) return;
+    const userId = user.id;
     const interval = setInterval(() => {
       refreshUser();
-      setTransactions(getTransactionsByUserId(user.id));
+      setTransactions(getTransactionHistoryByUserId(userId));
     }, 3000);
     return () => clearInterval(interval);
-  }, [user, refreshUser]);
+  }, [user?.id, refreshUser]);
 
   // Real-time synchronization for administrative updates, transactions & restrictions
   useEffect(() => {
+    const userId = user?.id;
     const handleSync = () => {
       refreshUser();
-      if (user) {
-        setTransactions(getTransactionsByUserId(user.id));
+      if (userId) {
+        setTransactions(getTransactionHistoryByUserId(userId));
       }
     };
     window.addEventListener('vestexa_user_updated', handleSync);
@@ -185,7 +187,7 @@ export const UserDashboard: React.FC = () => {
         bc.close();
       }
     };
-  }, [user, refreshUser]);
+  }, [user?.id, refreshUser]);
 
   if (!user || user.pinstatus !== 0) return null;
 

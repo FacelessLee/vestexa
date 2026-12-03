@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
-import type { User, Transaction, InvestmentPlan, Admin, AppNotification, TransferRestriction } from './storage';
+import type { User, Transaction, TransactionSource, InvestmentPlan, Admin, AppNotification, TransferRestriction } from './storage';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || 'https://qcdfolwdhwmsifxpyfdu.supabase.co';
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFjZGZvbHdkaHdtc2lmeHB5ZmR1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODk2NDgxNjUsImV4cCI6MjEwNTIyNDE2NX0.d2UGBH9aix7MeiZK8NP1plE7sVXzjVZYfqLf2zvPJvo';
@@ -148,9 +148,16 @@ export function mapAdminToDbAdmin(admin: Partial<Admin>): Record<string, any> {
 }
 
 export function mapDbTransactionToTransaction(row: any): Transaction {
+  const idSource = row.id?.split('-')[0];
+  const source: TransactionSource =
+    row.source ||
+    (idSource === 'admin' || idSource === 'automated' || idSource === 'user' || idSource === 'demo'
+      ? idSource
+      : row.id?.startsWith('seed-') ? 'demo' : 'admin');
   return {
     id: row.id,
     userId: row.user_id,
+    source,
     type: row.type === 'debit' ? 'debit' : 'credit',
     amount: typeof row.amount === 'number' ? row.amount : parseFloat(row.amount || '0'),
     narration: row.narration || '',
@@ -168,6 +175,7 @@ export function mapTransactionToDbTransaction(txn: Partial<Transaction>): Record
   const mapped: Record<string, any> = {};
   if (txn.id !== undefined) mapped.id = txn.id;
   if (txn.userId !== undefined) mapped.user_id = txn.userId;
+  if (txn.source !== undefined) mapped.source = txn.source;
   if (txn.type !== undefined) mapped.type = txn.type;
   if (txn.amount !== undefined) mapped.amount = txn.amount;
   if (txn.narration !== undefined) mapped.narration = txn.narration;
@@ -439,36 +447,36 @@ export async function fetchTransactionsFromSupabase(): Promise<Transaction[] | n
 
 export async function createTransactionInSupabase(txn: Transaction): Promise<boolean> {
   if (!isSupabaseConfigured) return false;
-  try {
-    const mapped = mapTransactionToDbTransaction(txn);
-    const { error } = await supabase
-      .from('transactions')
-      .upsert(mapped, { onConflict: 'id' });
-    if (error) {
-      console.warn('[supabase] Failed to create/update transaction in Supabase:', error.message);
-      return false;
-    }
-    return true;
-  } catch (err) {
-    console.warn('[supabase] Exception in createTransactionInSupabase:', err);
-    return false;
-  }
+  return upsertTransactionInSupabase(txn);
 }
 
 export async function updateTransactionInSupabase(txn: Transaction): Promise<boolean> {
   if (!isSupabaseConfigured) return false;
+  return upsertTransactionInSupabase(txn);
+}
+
+async function upsertTransactionInSupabase(txn: Transaction): Promise<boolean> {
   try {
     const mapped = mapTransactionToDbTransaction(txn);
-    const { error } = await supabase
-      .from('transactions')
-      .upsert(mapped, { onConflict: 'id' });
-    if (error) {
-      console.warn('[supabase] Failed to update transaction in Supabase:', error.message);
-      return false;
+    for (let attempt = 0; attempt <= 2; attempt++) {
+      const { error } = await supabase
+        .from('transactions')
+        .upsert(mapped, { onConflict: 'id' });
+      if (!error) return true;
+
+      const unsupportedColumn = (['source', 'updated_at'] as const).find(column =>
+        error.message.includes(`'${column}' column`)
+      );
+      if (!unsupportedColumn || mapped[unsupportedColumn] === undefined) {
+        console.warn('[supabase] Failed to create/update transaction in Supabase:', error.message);
+        return false;
+      }
+      delete mapped[unsupportedColumn];
     }
-    return true;
+    console.warn('[supabase] Failed to create/update transaction in Supabase: schema compatibility retries exhausted');
+    return false;
   } catch (err) {
-    console.warn('[supabase] Exception in updateTransactionInSupabase:', err);
+    console.warn('[supabase] Exception in transaction upsert:', err);
     return false;
   }
 }

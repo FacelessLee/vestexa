@@ -48,6 +48,7 @@ export function processSignupBonus(userId: string): boolean {
   const now = new Date();
   createTransaction({
     userId,
+    source: 'automated',
     type: 'credit',
     amount: bonusAmount,
     narration: 'Welcome Signup Bonus',
@@ -113,6 +114,7 @@ export function processReferralCommission(
 
       createTransaction({
         userId: upline.id,
+        source: 'automated',
         type: 'credit',
         amount: commission,
         narration: `Tier ${level + 1} Referral Commission from ${investor.fullName}`,

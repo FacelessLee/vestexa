@@ -100,6 +100,7 @@ export function processRoiAccruals(options: { forceAccelerated?: boolean } = {})
 
       createTransaction({
         userId: user.id,
+        source: 'automated',
         type: 'credit',
         amount: cycleEarn,
         narration: `ROI Payout — ${inv.planName || 'Investment Plan'} (${inv.roiPercentage}%)`,
@@ -137,6 +138,7 @@ export function processRoiAccruals(options: { forceAccelerated?: boolean } = {})
 
         createTransaction({
           userId: user.id,
+          source: 'automated',
           type: 'credit',
           amount: inv.amount,
           narration: `Capital Principal Returned — ${inv.planName || 'Investment Plan'}`,

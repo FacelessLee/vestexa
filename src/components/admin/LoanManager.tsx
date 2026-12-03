@@ -39,6 +39,7 @@ export const LoanManager: React.FC<LoanManagerProps> = ({ formatCurrency, users,
         // Create deposit transaction for loan disbursement
         createTransaction({
           userId: user.id,
+          source: 'admin',
           type: 'credit',
           amount: updated.amount,
           narration: `Institutional Credit Disbursement — ${updated.purpose}`,

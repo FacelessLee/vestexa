@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS public.admins (
 CREATE TABLE IF NOT EXISTS public.transactions (
   id TEXT PRIMARY KEY,
   user_id TEXT REFERENCES public.users(id) ON DELETE CASCADE,
+  source TEXT NOT NULL DEFAULT 'admin',
   type TEXT NOT NULL,
   amount NUMERIC(15, 2) NOT NULL,
   narration TEXT NOT NULL,
@@ -83,6 +84,13 @@ CREATE TABLE IF NOT EXISTS public.transactions (
 
 ALTER TABLE public.transactions
   ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
+
+ALTER TABLE public.transactions
+  ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'admin';
+
+UPDATE public.transactions
+SET source = 'demo'
+WHERE id LIKE 'seed-%' AND source = 'admin';
 
 -- 4. Create Investment Plans Table
 CREATE TABLE IF NOT EXISTS public.investment_plans (

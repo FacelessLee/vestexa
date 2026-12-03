@@ -154,6 +154,7 @@ export const TransfersSection: React.FC<TransfersSectionProps> = ({
         updateUserBalance(recipientUser.id, recipientUser.balance + numAmount);
         createTransaction({
           userId: recipientUser.id,
+          source: 'user',
           type: 'credit',
           amount: numAmount,
           narration: `P2P Credit from ${user.fullName}: ${narration || 'Funds Transfer'}`,
@@ -190,6 +191,7 @@ export const TransfersSection: React.FC<TransfersSectionProps> = ({
     // 4. Create Sender Transaction (skip secondary balance deduction)
     const txn = createTransaction({
       userId: user.id,
+      source: 'user',
       type: 'debit',
       amount: numAmount,
       narration: transferType === 'crypto'

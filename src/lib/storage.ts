@@ -114,6 +114,7 @@ export interface Admin {
 export interface Transaction {
   id: string;
   userId: string;
+  source: TransactionSource;
   type: 'credit' | 'debit';
   amount: number;
   narration: string;
@@ -124,6 +125,18 @@ export interface Transaction {
   status: 'completed' | 'pending' | 'processing' | 'failed' | 'locked' | 'blocked';
   createdAt: string;
   updatedAt?: string;
+}
+
+export type TransactionSource = 'admin' | 'automated' | 'user' | 'demo';
+
+function getTransactionSourceFromId(id: string): TransactionSource | undefined {
+  switch (id.split('-')[0]) {
+    case 'admin': return 'admin';
+    case 'automated': return 'automated';
+    case 'user': return 'user';
+    case 'demo': return 'demo';
+    default: return id.startsWith('seed-') ? 'demo' : undefined;
+  }
 }
 
 // ─── New Entity Interfaces ───
@@ -1241,7 +1254,10 @@ export async function authenticateAdminAsync(email: string, password: string): P
 // ─── Transactions ───
 
 export function getTransactions(): Transaction[] {
-  return getItem<Transaction>(KEYS.TRANSACTIONS);
+  return getItem<Transaction>(KEYS.TRANSACTIONS).map(transaction => ({
+    ...transaction,
+    source: transaction.source || getTransactionSourceFromId(transaction.id) || 'admin',
+  }));
 }
 
 export function getTransactionById(id: string): Transaction | undefined {
@@ -1249,17 +1265,8 @@ export function getTransactionById(id: string): Transaction | undefined {
 }
 
 export function getTransactionsByUserId(userId: string): Transaction[] {
-  const targetUser = getUserById(userId);
-  const targetEmail = targetUser?.email.toLowerCase() || '';
-
   return getTransactions()
-    .filter(t => {
-      if (t.userId === userId) return true;
-      // Backward compatibility: match historic transactions for demo users
-      if (targetEmail.includes('stonebridge') && (t.userId === 'user-stonebridge' || t.senderInfo?.includes('Stonebridge') || t.narration?.includes('Goldman Sachs') || t.category === 'Dividend')) return true;
-      if ((targetEmail.includes('bill') || targetEmail.includes('billodgedn')) && (t.userId === 'user-bill' || t.senderInfo?.includes('Ogden') || t.narration?.includes('Ogden') || t.narration?.includes('MSFT'))) return true;
-      return false;
-    })
+    .filter(t => t.userId === userId)
     .sort((a, b) => {
       const timeA = new Date(`${a.date}T${a.time || '00:00'}`).getTime();
       const timeB = new Date(`${b.date}T${b.time || '00:00'}`).getTime();
@@ -1272,6 +1279,11 @@ export function getTransactionsByUserId(userId: string): Transaction[] {
     });
 }
 
+export function getTransactionHistoryByUserId(userId: string): Transaction[] {
+  return getTransactionsByUserId(userId)
+    .filter(transaction => transaction.source === 'admin' || transaction.source === 'automated');
+}
+
 export function createTransaction(
   data: Omit<Transaction, 'id' | 'createdAt'>,
   options?: { skipBalanceUpdate?: boolean }
@@ -1279,7 +1291,7 @@ export function createTransaction(
   const transactions = getTransactions();
   const txn: Transaction = {
     ...data,
-    id: generateId(),
+    id: `${data.source}-${generateId()}`,
     createdAt: new Date().toISOString(),
   };
   txn.updatedAt = txn.createdAt;
@@ -1305,7 +1317,7 @@ export function createTransaction(
 
 export function updateTransaction(
   id: string,
-  updatedData: Omit<Transaction, 'id' | 'createdAt' | 'userId'>
+  updatedData: Omit<Transaction, 'id' | 'createdAt' | 'userId' | 'source'>
 ): Transaction | null {
   const transactions = getTransactions();
   const idx = transactions.findIndex(t => t.id === id);

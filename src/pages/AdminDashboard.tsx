@@ -499,6 +499,7 @@ export const AdminDashboard: React.FC = () => {
 
     createTransaction({
       userId: selectedUserId,
+      source: 'admin',
       type: txType,
       amount,
       narration: txNarration.trim(),

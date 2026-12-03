@@ -110,6 +110,7 @@ export function getInitialDatabase() {
       {
         id: 'seed-stone-1',
         userId: 'user-stonebridge',
+        source: 'demo',
         type: 'credit',
         amount: 1299.0,
         narration: 'Interest on balance',
@@ -123,6 +124,7 @@ export function getInitialDatabase() {
       {
         id: 'seed-stone-2',
         userId: 'user-stonebridge',
+        source: 'demo',
         type: 'credit',
         amount: 800.0,
         narration: 'Maintenance fee refund',
@@ -136,6 +138,7 @@ export function getInitialDatabase() {
       {
         id: 'seed-stone-3',
         userId: 'user-stonebridge',
+        source: 'demo',
         type: 'debit',
         amount: 2450.0,
         narration: 'Wire transfer to Goldman Sachs',
@@ -149,6 +152,7 @@ export function getInitialDatabase() {
       {
         id: 'seed-stone-4',
         userId: 'user-stonebridge',
+        source: 'demo',
         type: 'credit',
         amount: 15000.0,
         narration: 'Dividend payout — AAPL Q3',
@@ -162,6 +166,7 @@ export function getInitialDatabase() {
       {
         id: 'seed-stone-5',
         userId: 'user-stonebridge',
+        source: 'demo',
         type: 'credit',
         amount: 58000.0,
         narration: 'Portfolio rebalance settlement',
@@ -175,6 +180,7 @@ export function getInitialDatabase() {
       {
         id: 'seed-stone-6',
         userId: 'user-stonebridge',
+        source: 'demo',
         type: 'debit',
         amount: 340.0,
         narration: 'Annual premium card fee',
@@ -188,6 +194,7 @@ export function getInitialDatabase() {
       {
         id: 'seed-bill-1',
         userId: 'user-bill',
+        source: 'demo',
         type: 'credit',
         amount: 45000.0,
         narration: 'Incoming wire — Ogden Enterprises LLC',
@@ -201,6 +208,7 @@ export function getInitialDatabase() {
       {
         id: 'seed-bill-2',
         userId: 'user-bill',
+        source: 'demo',
         type: 'debit',
         amount: 12800.0,
         narration: 'Real estate escrow deposit',
@@ -214,6 +222,7 @@ export function getInitialDatabase() {
       {
         id: 'seed-bill-3',
         userId: 'user-bill',
+        source: 'demo',
         type: 'credit',
         amount: 3200.0,
         narration: 'Treasury yield sweep — monthly',
@@ -227,6 +236,7 @@ export function getInitialDatabase() {
       {
         id: 'seed-bill-4',
         userId: 'user-bill',
+        source: 'demo',
         type: 'credit',
         amount: 89750.0,
         narration: 'Sale proceeds — MSFT 500 shares',
@@ -240,6 +250,7 @@ export function getInitialDatabase() {
       {
         id: 'seed-bill-5',
         userId: 'user-bill',
+        source: 'demo',
         type: 'debit',
         amount: 5600.0,
         narration: 'International wire — HSBC London',
