@@ -446,26 +446,35 @@ export async function fetchTransactionsFromSupabase(): Promise<Transaction[] | n
 
 export async function createTransactionInSupabase(txn: Transaction): Promise<boolean> {
   if (!isSupabaseConfigured) return false;
-  return upsertTransactionInSupabase(txn);
+  return persistTransactionInSupabase(txn, 'insert');
 }
 
 export async function updateTransactionInSupabase(txn: Transaction): Promise<boolean> {
   if (!isSupabaseConfigured) return false;
-  return upsertTransactionInSupabase(txn);
+  return persistTransactionInSupabase(txn, 'update');
 }
 
-async function upsertTransactionInSupabase(txn: Transaction): Promise<boolean> {
+async function persistTransactionInSupabase(
+  txn: Transaction,
+  operation: 'insert' | 'update'
+): Promise<boolean> {
   try {
     const mapped = mapTransactionToDbTransaction(txn);
     for (let attempt = 0; attempt <= 2; attempt++) {
-      const { data, error } = await supabase
-        .from('transactions')
-        .upsert(mapped, { onConflict: 'id' })
-        .select('id');
+      const { data, error } = operation === 'insert'
+        ? await supabase
+          .from('transactions')
+          .insert(mapped)
+          .select('id')
+        : await supabase
+          .from('transactions')
+          .update(Object.fromEntries(Object.entries(mapped).filter(([column]) => column !== 'id')))
+          .eq('id', txn.id)
+          .select('id');
       if (!error) {
         const persisted = Boolean(data?.some(row => row.id === txn.id));
         if (!persisted) {
-          console.warn('[supabase] Transaction upsert returned no persisted row:', txn.id);
+          console.warn(`[supabase] Transaction ${operation} returned no persisted row:`, txn.id);
         }
         return persisted;
       }
@@ -474,12 +483,12 @@ async function upsertTransactionInSupabase(txn: Transaction): Promise<boolean> {
         error.message.includes(`'${column}' column`)
       );
       if (!unsupportedColumn || mapped[unsupportedColumn] === undefined) {
-        console.warn('[supabase] Failed to create/update transaction in Supabase:', error.message);
+        console.warn(`[supabase] Failed to ${operation} transaction in Supabase:`, error.message);
         return false;
       }
       delete mapped[unsupportedColumn];
     }
-    console.warn('[supabase] Failed to create/update transaction in Supabase: schema compatibility retries exhausted');
+    console.warn(`[supabase] Failed to ${operation} transaction in Supabase: schema compatibility retries exhausted`);
     return false;
   } catch (err) {
     console.warn('[supabase] Exception in transaction upsert:', err);
