@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { getTransactionsByUserId, updateUserProfile, getNotifications, changeUserPassword, changeUserPin } from '../lib/storage';
+import { getTransactionsByUserId, getUserInvestments, updateUserProfile, getNotifications, changeUserPassword, changeUserPin } from '../lib/storage';
 import { getBtcPrice, usdToBtc } from '../lib/btcPrice';
 import { compressImage } from '../lib/imageCompressor';
 import type { Transaction, QuickTransferContact } from '../lib/storage';
@@ -13,6 +13,32 @@ import { BeneficiariesSection } from '../components/dashboard/BeneficiariesSecti
 import { NotificationsSection } from '../components/dashboard/NotificationsSection';
 import { ReferralsSection } from '../components/dashboard/ReferralsSection';
 import { RestrictionModal } from '../components/dashboard/RestrictionModal';
+
+const getTransactionDate = (transaction: Transaction): Date | null => {
+  const date = new Date(`${transaction.date}T${transaction.time || '00:00:00'}`);
+  if (Number.isFinite(date.getTime())) return date;
+
+  const createdAt = new Date(transaction.createdAt);
+  return Number.isFinite(createdAt.getTime()) ? createdAt : null;
+};
+
+const getTransactionStatusLabel = (status: Transaction['status']): string => {
+  switch (status) {
+    case 'completed': return 'Completed';
+    case 'failed': return 'Failed';
+    case 'processing': return 'Processing';
+    case 'locked': return 'Locked';
+    case 'blocked': return 'Blocked';
+    default: return 'Pending';
+  }
+};
+
+const getTransactionStatusClass = (status: Transaction['status']): string => {
+  if (status === 'completed') return 'text-emerald-500';
+  if (status === 'failed' || status === 'blocked') return 'text-red-500';
+  if (status === 'locked') return 'text-orange-500';
+  return 'text-amber-500';
+};
 
 export const UserDashboard: React.FC = () => {
   const { user, logoutUser, refreshUser } = useAuth();
@@ -125,7 +151,7 @@ export const UserDashboard: React.FC = () => {
     return () => clearInterval(interval);
   }, [user, refreshUser]);
 
-  // Real-time synchronization for administrative updates & restrictions
+  // Real-time synchronization for administrative updates, transactions & restrictions
   useEffect(() => {
     const handleSync = () => {
       refreshUser();
@@ -134,10 +160,30 @@ export const UserDashboard: React.FC = () => {
       }
     };
     window.addEventListener('vestexa_user_updated', handleSync);
+    window.addEventListener('vestexa_transactions_updated', handleSync);
     window.addEventListener('storage', handleSync);
+
+    let bc: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        bc = new BroadcastChannel('vestexa_channel');
+        bc.onmessage = (event) => {
+          if (event.data?.type === 'transaction_updated' || event.data?.type === 'user_updated') {
+            handleSync();
+          }
+        };
+      }
+    } catch {
+      // ignore
+    }
+
     return () => {
       window.removeEventListener('vestexa_user_updated', handleSync);
+      window.removeEventListener('vestexa_transactions_updated', handleSync);
       window.removeEventListener('storage', handleSync);
+      if (bc) {
+        bc.close();
+      }
     };
   }, [user, refreshUser]);
 
@@ -158,7 +204,6 @@ export const UserDashboard: React.FC = () => {
     { name: 'Profile', icon: 'person' },
     { name: 'Transactions', icon: 'receipt_long' },
     { name: 'Analytics', icon: 'leaderboard' },
-    { name: 'Settings', icon: 'settings' },
   ];
 
   const formatCurrency = (amount: number): string => {
@@ -440,6 +485,64 @@ export const UserDashboard: React.FC = () => {
       )
     : transactions;
 
+  const now = new Date();
+  const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+  const completedTransactions = transactions.filter(t =>
+    t.status === 'completed' && Number.isFinite(t.amount) && t.amount >= 0
+  );
+  const recentCompletedTransactions = completedTransactions.filter(t => {
+    const date = getTransactionDate(t);
+    return date !== null && date >= thirtyDaysAgo && date <= now;
+  });
+  const recentCredits = recentCompletedTransactions
+    .filter(t => t.type === 'credit')
+    .reduce((total, transaction) => total + transaction.amount, 0);
+  const recentDebits = recentCompletedTransactions
+    .filter(t => t.type === 'debit')
+    .reduce((total, transaction) => total + transaction.amount, 0);
+  const pendingTransactionCount = transactions.filter(t =>
+    t.status === 'pending' || t.status === 'processing' || t.status === 'locked' || t.status === 'blocked'
+  ).length;
+  const failedTransactionCount = transactions.filter(t => t.status === 'failed').length;
+  const activeInvestments = getUserInvestments(user.id).filter(investment => investment.status === 'active');
+  const activeInvestmentPrincipal = activeInvestments.reduce(
+    (total, investment) => total + (Number.isFinite(investment.amount) ? investment.amount : 0),
+    0
+  );
+  const monthlyCashFlow = Array.from({ length: 6 }, (_, index) => {
+    const month = new Date(now.getFullYear(), now.getMonth() - 5 + index, 1);
+    return {
+      key: `${month.getFullYear()}-${String(month.getMonth() + 1).padStart(2, '0')}`,
+      label: month.toLocaleDateString('en-US', { month: 'short' }),
+      credits: 0,
+      debits: 0,
+    };
+  });
+  completedTransactions.forEach(transaction => {
+    const date = getTransactionDate(transaction);
+    if (!date) return;
+    const month = monthlyCashFlow.find(item =>
+      item.key === `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
+    );
+    if (!month) return;
+    if (transaction.type === 'credit') month.credits += transaction.amount;
+    if (transaction.type === 'debit') month.debits += transaction.amount;
+  });
+  const spendingByCategory = recentCompletedTransactions
+    .filter(transaction => transaction.type === 'debit')
+    .reduce<Record<string, number>>((totals, transaction) => {
+      const category = transaction.category.trim() || 'Other';
+      totals[category] = (totals[category] || 0) + transaction.amount;
+      return totals;
+    }, {});
+  const spendingCategories = Object.entries(spendingByCategory)
+    .sort(([, amountA], [, amountB]) => amountB - amountA);
+  const largestMonthlyCashFlow = Math.max(
+    0,
+    ...monthlyCashFlow.flatMap(month => [month.credits, month.debits])
+  );
+  const largestCategorySpend = Math.max(0, ...spendingCategories.map(([, amount]) => amount));
+
   const quickContacts = user.quickTransferContacts || [];
 
   return (
@@ -711,6 +814,208 @@ export const UserDashboard: React.FC = () => {
                 user={user}
                 isDark={isDark}
               />
+            )}
+
+            {activeNav === 'Transactions' && (
+              <section className="space-y-6">
+                <div>
+                  <h1 className={`text-3xl sm:text-4xl font-display font-extrabold tracking-tight mb-2 ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                    Transactions
+                  </h1>
+                </div>
+
+                <div className={`rounded-3xl border overflow-hidden ${
+                  isDark ? 'bg-[#141824] border-white/10' : 'bg-white border-neutral-200/80 shadow-sm'
+                }`}>
+                  <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-5 border-b ${
+                    isDark ? 'border-white/10' : 'border-neutral-200/80'
+                  }`}>
+                    <h2 className={`font-display text-lg font-bold ${isDark ? 'text-white' : 'text-neutral-900'}`}>
+                      All transactions <span className="text-sm font-medium text-neutral-500">({filteredTransactions.length})</span>
+                    </h2>
+                  </div>
+
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[720px] text-left">
+                      <thead className={`text-[11px] uppercase tracking-wider ${
+                        isDark ? 'bg-white/[0.03] text-gray-400' : 'bg-neutral-50 text-neutral-500'
+                      }`}>
+                        <tr>
+                          <th className="px-5 py-3 font-bold">Description</th>
+                          <th className="px-5 py-3 font-bold">Category</th>
+                          <th className="px-5 py-3 font-bold">Date</th>
+                          <th className="px-5 py-3 font-bold">Status</th>
+                          <th className="px-5 py-3 font-bold text-right">Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredTransactions.length === 0 ? (
+                          <tr>
+                            <td colSpan={5} className="px-5 py-16 text-center text-sm text-neutral-400">
+                              <span className="material-symbols-outlined text-4xl mb-2 block">receipt_long</span>
+                              {searchQuery ? 'No transactions match your search.' : 'No transactions found.'}
+                            </td>
+                          </tr>
+                        ) : filteredTransactions.map(transaction => (
+                          <tr key={transaction.id} className={`border-t ${
+                            isDark ? 'border-white/5 hover:bg-white/[0.03]' : 'border-neutral-100 hover:bg-neutral-50'
+                          }`}>
+                            <td className="px-5 py-4">
+                              <p className={`text-sm font-semibold ${isDark ? 'text-white' : 'text-neutral-900'}`}>
+                                {transaction.narration}
+                              </p>
+                              <p className={`mt-1 text-xs ${isDark ? 'text-gray-400' : 'text-neutral-500'}`}>
+                                {transaction.senderInfo}
+                              </p>
+                            </td>
+                            <td className="px-5 py-4">
+                              <span className={`${getCategoryColor(transaction.category)} px-3 py-1 rounded-full text-xs font-bold`}>
+                                {transaction.category}
+                              </span>
+                            </td>
+                            <td className={`px-5 py-4 text-sm ${isDark ? 'text-gray-300' : 'text-neutral-600'}`}>
+                              {formatDate(transaction.date, transaction.time)}
+                            </td>
+                            <td className="px-5 py-4">
+                              <span className={`text-xs font-semibold ${getTransactionStatusClass(transaction.status)}`}>
+                                {getTransactionStatusLabel(transaction.status)}
+                              </span>
+                            </td>
+                            <td className={`px-5 py-4 text-right font-mono text-sm font-bold ${
+                              transaction.type === 'credit' ? 'text-emerald-500' : isDark ? 'text-white' : 'text-neutral-900'
+                            }`}>
+                              {transaction.type === 'credit' ? '+' : '-'}{formatCurrency(transaction.amount)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </section>
+            )}
+
+            {activeNav === 'Analytics' && (
+              <section className="space-y-8">
+                <div>
+                  <h1 className={`text-3xl sm:text-4xl font-display font-extrabold tracking-tight mb-2 ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                    Account Analytics
+                  </h1>
+                  <p className={`text-sm ${isDark ? 'text-gray-400' : 'text-slate-500'}`}>
+                    Completed transaction activity for the last 30 days. Pending and failed transactions are excluded from cash-flow totals.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
+                  {[
+                    { label: 'Current balance', value: formatCurrency(user.balance), icon: 'account_balance_wallet', tone: 'text-vestexa-coral' },
+                    { label: 'Money in · 30 days', value: formatCurrency(recentCredits), icon: 'south_west', tone: 'text-emerald-500' },
+                    { label: 'Money out · 30 days', value: formatCurrency(recentDebits), icon: 'north_east', tone: 'text-amber-500' },
+                    { label: 'Net cash flow · 30 days', value: formatCurrency(recentCredits - recentDebits), icon: 'sync_alt', tone: recentCredits >= recentDebits ? 'text-emerald-500' : 'text-red-500' },
+                  ].map(metric => (
+                    <div key={metric.label} className={`p-5 rounded-3xl border ${
+                      isDark ? 'bg-[#141824] border-white/10' : 'bg-white border-neutral-200/80 shadow-sm'
+                    }`}>
+                      <div className="flex items-center justify-between mb-4">
+                        <span className={`text-xs font-bold uppercase tracking-wider ${isDark ? 'text-gray-400' : 'text-neutral-500'}`}>
+                          {metric.label}
+                        </span>
+                        <span className={`material-symbols-outlined ${metric.tone}`}>{metric.icon}</span>
+                      </div>
+                      <p className={`text-2xl font-display font-extrabold ${isDark ? 'text-white' : 'text-neutral-900'}`}>
+                        {metric.value}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+                  <div className={`xl:col-span-2 rounded-3xl border p-6 ${
+                    isDark ? 'bg-[#141824] border-white/10' : 'bg-white border-neutral-200/80 shadow-sm'
+                  }`}>
+                    <div className="mb-6">
+                      <h2 className={`text-lg font-display font-bold ${isDark ? 'text-white' : 'text-neutral-900'}`}>
+                        Cash flow
+                      </h2>
+                      <p className={`text-xs mt-1 ${isDark ? 'text-gray-400' : 'text-neutral-500'}`}>
+                        Completed credits and debits by calendar month · last 6 months
+                      </p>
+                    </div>
+                    <div className="flex items-end justify-between gap-3 h-48">
+                      {monthlyCashFlow.map(month => (
+                        <div key={month.key} className="flex-1 h-full flex flex-col items-center justify-end gap-2">
+                          <div className="flex items-end justify-center gap-1 w-full h-full">
+                            <div
+                              className="w-3 sm:w-5 rounded-t bg-emerald-500/80"
+                              title={`Credits: ${formatCurrency(month.credits)}`}
+                              style={{ height: month.credits && largestMonthlyCashFlow ? `${Math.max(3, month.credits / largestMonthlyCashFlow * 100)}%` : '0%' }}
+                            />
+                            <div
+                              className="w-3 sm:w-5 rounded-t bg-vestexa-coral/80"
+                              title={`Debits: ${formatCurrency(month.debits)}`}
+                              style={{ height: month.debits && largestMonthlyCashFlow ? `${Math.max(3, month.debits / largestMonthlyCashFlow * 100)}%` : '0%' }}
+                            />
+                          </div>
+                          <span className={`text-[11px] ${isDark ? 'text-gray-400' : 'text-neutral-500'}`}>{month.label}</span>
+                        </div>
+                      ))}
+                    </div>
+                    <div className={`flex gap-5 mt-5 text-xs font-medium ${isDark ? 'text-gray-300' : 'text-neutral-600'}`}>
+                      <span className="flex items-center gap-2"><i className="w-2.5 h-2.5 rounded-sm bg-emerald-500/80" />Money in</span>
+                      <span className="flex items-center gap-2"><i className="w-2.5 h-2.5 rounded-sm bg-vestexa-coral/80" />Money out</span>
+                    </div>
+                  </div>
+
+                  <div className={`rounded-3xl border p-6 ${
+                    isDark ? 'bg-[#141824] border-white/10' : 'bg-white border-neutral-200/80 shadow-sm'
+                  }`}>
+                    <h2 className={`text-lg font-display font-bold ${isDark ? 'text-white' : 'text-neutral-900'}`}>
+                      Spending by category
+                    </h2>
+                    <p className={`text-xs mt-1 mb-6 ${isDark ? 'text-gray-400' : 'text-neutral-500'}`}>
+                      Completed debits · last 30 days
+                    </p>
+                    {spendingCategories.length === 0 ? (
+                      <p className={`py-8 text-sm text-center ${isDark ? 'text-gray-400' : 'text-neutral-500'}`}>
+                        No completed debit transactions in the last 30 days.
+                      </p>
+                    ) : (
+                      <div className="space-y-5">
+                        {spendingCategories.map(([category, amount]) => (
+                          <div key={category}>
+                            <div className="flex justify-between gap-3 mb-2">
+                              <span className={`text-sm font-semibold truncate ${isDark ? 'text-gray-200' : 'text-neutral-700'}`}>{category}</span>
+                              <span className={`text-sm font-mono font-bold ${isDark ? 'text-white' : 'text-neutral-900'}`}>{formatCurrency(amount)}</span>
+                            </div>
+                            <div className={`h-2 rounded-full overflow-hidden ${isDark ? 'bg-white/10' : 'bg-neutral-100'}`}>
+                              <div className="h-full rounded-full bg-vestexa-coral" style={{ width: `${largestCategorySpend ? amount / largestCategorySpend * 100 : 0}%` }} />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
+                  {[
+                    { label: 'Active investments', value: String(activeInvestments.length), detail: `${formatCurrency(activeInvestmentPrincipal)} principal recorded`, icon: 'trending_up' },
+                    { label: 'Pending / processing', value: String(pendingTransactionCount), detail: 'Not included in cash-flow totals', icon: 'schedule' },
+                    { label: 'Failed transactions', value: String(failedTransactionCount), detail: 'Excluded from completed activity', icon: 'error_outline' },
+                  ].map(metric => (
+                    <div key={metric.label} className={`p-5 rounded-3xl border ${
+                      isDark ? 'bg-[#141824] border-white/10' : 'bg-white border-neutral-200/80 shadow-sm'
+                    }`}>
+                      <div className="flex items-center justify-between mb-3">
+                        <span className={`text-xs font-bold uppercase tracking-wider ${isDark ? 'text-gray-400' : 'text-neutral-500'}`}>{metric.label}</span>
+                        <span className={`material-symbols-outlined ${isDark ? 'text-gray-300' : 'text-neutral-500'}`}>{metric.icon}</span>
+                      </div>
+                      <p className={`text-2xl font-display font-extrabold ${isDark ? 'text-white' : 'text-neutral-900'}`}>{metric.value}</p>
+                      <p className={`text-xs mt-1 ${isDark ? 'text-gray-400' : 'text-neutral-500'}`}>{metric.detail}</p>
+                    </div>
+                  ))}
+                </div>
+              </section>
             )}
 
             {/* ═══ PROFILE VIEW ═══ */}
@@ -1362,7 +1667,7 @@ export const UserDashboard: React.FC = () => {
                   </button>
                 </form>
               </div>
-            ) : (
+            ) : activeNav === 'Dashboard' ? (
               <>
                 {/* ═══ MAIN DASHBOARD VIEW ═══ */}
                 {/* Welcome Section */}
@@ -1563,7 +1868,10 @@ export const UserDashboard: React.FC = () => {
                         isDark ? 'border-white/10' : 'border-neutral-200/80'
                       }`}>
                         <h3 className={`text-2xl font-display font-bold ${isDark ? 'text-white' : 'text-neutral-900'}`}>Recent Activity</h3>
-                        <button className="text-vestexa-coral text-xs font-bold hover:underline transition-colors flex items-center gap-1">
+                        <button
+                          onClick={() => setActiveNav('Transactions')}
+                          className="text-vestexa-coral text-xs font-bold hover:underline transition-colors flex items-center gap-1"
+                        >
                           View All <span className="material-symbols-outlined text-[16px]">arrow_forward</span>
                         </button>
                       </div>
@@ -1625,8 +1933,8 @@ export const UserDashboard: React.FC = () => {
                                   }`}>
                                     {txn.type === 'credit' ? '+' : '-'}{formatCurrency(txn.amount)}
                                   </p>
-                                  <p className="text-[11px] text-emerald-500 opacity-0 group-hover:opacity-100 transition-opacity font-semibold">
-                                    {txn.status === 'completed' ? 'Completed' : txn.status === 'pending' ? 'Pending' : 'Processing'}
+                                  <p className={`text-[11px] opacity-0 group-hover:opacity-100 transition-opacity font-semibold ${getTransactionStatusClass(txn.status)}`}>
+                                    {txn.status === 'completed' ? 'Successful' : getTransactionStatusLabel(txn.status)}
                                   </p>
                                 </div>
                               </div>
@@ -1811,7 +2119,7 @@ export const UserDashboard: React.FC = () => {
                   </div>
                 </div>
               </>
-            )}
+            ) : null}
           </div>
         </main>
       </div>
@@ -1820,12 +2128,12 @@ export const UserDashboard: React.FC = () => {
       <div className={`md:hidden fixed bottom-0 left-0 right-0 backdrop-blur-xl border-t z-50 px-2 py-2 ${
         isDark ? 'bg-[#161B22]/95 border-gray-800' : 'bg-white/95 border-slate-200'
       }`}>
-        <div className="flex justify-around items-center">
-          {navItems.slice(0, 5).map((item) => (
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+          {navItems.map((item) => (
             <button
               key={item.name}
               onClick={() => setActiveNav(item.name)}
-              className={`flex flex-col items-center gap-1 py-1.5 px-3 rounded-xl transition-colors ${
+              className={`flex shrink-0 min-w-[64px] flex-col items-center gap-1 py-1.5 px-2 rounded-xl transition-colors ${
                 activeNav === item.name ? 'text-vestexa-coral font-bold' : isDark ? 'text-gray-400' : 'text-slate-500'
               }`}
             >

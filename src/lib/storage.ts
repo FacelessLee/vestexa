@@ -2,10 +2,16 @@ import {
   pushBalanceUpdate,
   pushRestriction,
   pushLiftRestriction,
+  pushTransferRestriction,
   pushUserProfile,
   pushFullSync,
   pushAdmin,
   pushDeleteAdmin,
+  pushTransaction,
+  pushUpdateTransaction,
+  pushDeleteTransaction,
+  pushNotification,
+  pushDeleteNotification,
   fetchServerStorage,
   applyServerStorageToLocal,
 } from './syncEngine';
@@ -73,6 +79,7 @@ export interface User {
   restrictedAt?: string;
   restrictedBy?: string;
   restrictionRef?: string;
+  transferRestriction?: TransferRestriction;
   btcAddress?: string;
   ethAddress?: string;
   usdtAddress?: string;
@@ -84,6 +91,13 @@ export interface User {
     roiNotifications?: boolean;
     planNotifications?: boolean;
   };
+}
+
+export interface TransferRestriction {
+  header: string;
+  reason: string;
+  restrictedAt: string;
+  restrictedBy: string;
 }
 
 export interface Admin {
@@ -107,8 +121,9 @@ export interface Transaction {
   date: string;
   time: string;
   category: string;
-  status: 'completed' | 'pending' | 'processing';
+  status: 'completed' | 'pending' | 'processing' | 'failed' | 'locked' | 'blocked';
   createdAt: string;
+  updatedAt?: string;
 }
 
 // ─── New Entity Interfaces ───
@@ -163,7 +178,10 @@ export interface AppNotification {
   icon?: string;
   isRead: boolean;
   link?: string;
+  transactionId?: string;
+  eventType?: 'credit' | 'debit' | 'credit_lock' | 'pending' | 'successful' | 'failed';
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface LoanApplication {
@@ -228,6 +246,7 @@ const KEYS = {
   USER_INVESTMENTS: 'vestexa_user_investments',
   WITHDRAWALS: 'vestexa_withdrawals',
   NOTIFICATIONS: 'vestexa_notifications',
+  DELETED_NOTIFICATIONS: 'vestexa_deleted_notifications',
   LOANS: 'vestexa_loans',
   BENEFICIARIES: 'vestexa_beneficiaries',
   APP_SETTINGS: 'vestexa_app_settings',
@@ -266,6 +285,24 @@ export function broadcastUserUpdate(userId?: string): void {
     if (typeof BroadcastChannel !== 'undefined') {
       const bc = new BroadcastChannel('vestexa_channel');
       bc.postMessage({ type: 'user_updated', userId, timestamp: Date.now() });
+      bc.close();
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function broadcastTransactionUpdate(txn?: Transaction, deletedId?: string): void {
+  try {
+    window.dispatchEvent(new CustomEvent('vestexa_transactions_updated', { detail: { transaction: txn, deletedId, transactions: getTransactions() } }));
+    window.dispatchEvent(new CustomEvent('storage'));
+  } catch {
+    // ignore
+  }
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const bc = new BroadcastChannel('vestexa_channel');
+      bc.postMessage({ type: 'transaction_updated', transaction: txn, deletedId, timestamp: Date.now() });
       bc.close();
     }
   } catch {
@@ -741,7 +778,7 @@ export function changeUserPin(
 // ─── Customer Access Restriction CMS ───
 
 export function getRestrictedUsers(): User[] {
-  return getUsers().filter(u => Boolean(u.isRestricted));
+  return getUsers().filter(u => Boolean(u.isRestricted || u.transferRestriction));
 }
 
 export function restrictUsers(
@@ -801,7 +838,44 @@ export function restrictUsers(
   return { success: true, count: updatedCount };
 }
 
-export function liftUserRestriction(userId: string): { success: boolean } {
+export async function restrictUserTransfers(
+  userIds: string[],
+  header: string,
+  reason: string,
+  adminIdentifier?: string
+): Promise<{ success: boolean; count: number }> {
+  if (!userIds.length) return { success: false, count: 0 };
+
+  const restriction: TransferRestriction = {
+    header: header.trim(),
+    reason: reason.trim(),
+    restrictedAt: new Date().toISOString(),
+    restrictedBy: adminIdentifier || 'Platform Admin',
+  };
+  const idSet = new Set(userIds);
+  const users = getUsers().map(user =>
+    idSet.has(user.id) ? { ...user, transferRestriction: restriction } : user
+  );
+  const count = users.filter(user => idSet.has(user.id)).length;
+  setItem(KEYS.USERS, users);
+
+  try {
+    const rawCurrent = localStorage.getItem(KEYS.CURRENT_USER);
+    if (rawCurrent) {
+      const current = JSON.parse(rawCurrent) as User;
+      if (idSet.has(current.id)) {
+        localStorage.setItem(KEYS.CURRENT_USER, JSON.stringify({ ...current, transferRestriction: restriction }));
+      }
+    }
+  } catch (error) {
+    console.warn('[storage] Failed to update cached user transfer restriction:', error);
+  }
+
+  broadcastUserUpdate(userIds[0]);
+  return { success: await pushTransferRestriction(userIds, restriction), count };
+}
+
+export async function liftUserRestriction(userId: string): Promise<{ success: boolean }> {
   const users = getUsers();
   const idx = users.findIndex(u => u.id === userId);
   if (idx === -1) return { success: false };
@@ -814,6 +888,7 @@ export function liftUserRestriction(userId: string): { success: boolean } {
     restrictedAt: undefined,
     restrictedBy: undefined,
     restrictionRef: undefined,
+    transferRestriction: undefined,
   };
 
   setItem(KEYS.USERS, users);
@@ -830,6 +905,7 @@ export function liftUserRestriction(userId: string): { success: boolean } {
         current.restrictedAt = undefined;
         current.restrictedBy = undefined;
         current.restrictionRef = undefined;
+        current.transferRestriction = undefined;
         localStorage.setItem(KEYS.CURRENT_USER, JSON.stringify(current));
       }
     }
@@ -840,12 +916,10 @@ export function liftUserRestriction(userId: string): { success: boolean } {
   broadcastUserUpdate(users[idx].id);
 
   // Push to server database to persist and sync across all browsers
-  pushLiftRestriction(users[idx].id);
-
-  return { success: true };
+  return { success: await pushLiftRestriction(users[idx].id) };
 }
 
-export function liftMassRestrictions(userIds: string[]): { success: boolean; count: number } {
+export async function liftMassRestrictions(userIds: string[]): Promise<{ success: boolean; count: number }> {
   if (!userIds || userIds.length === 0) return { success: false, count: 0 };
   const users = getUsers();
   const idSet = new Set(userIds);
@@ -853,7 +927,7 @@ export function liftMassRestrictions(userIds: string[]): { success: boolean; cou
 
   const updatedUsers = users.map(user => {
     const isTarget = idSet.has(user.id);
-    if (isTarget && user.isRestricted) {
+    if (isTarget && (user.isRestricted || user.transferRestriction)) {
       liftedCount++;
       return {
         ...user,
@@ -863,6 +937,7 @@ export function liftMassRestrictions(userIds: string[]): { success: boolean; cou
         restrictedAt: undefined,
         restrictedBy: undefined,
         restrictionRef: undefined,
+        transferRestriction: undefined,
       };
     }
     return user;
@@ -886,9 +961,7 @@ export function liftMassRestrictions(userIds: string[]): { success: boolean; cou
   broadcastUserUpdate();
 
   // Push to server database to persist and sync across all browsers
-  pushLiftRestriction(userIds);
-
-  return { success: true, count: liftedCount };
+  return { success: await pushLiftRestriction(userIds), count: liftedCount };
 }
 
 
@@ -1188,9 +1261,14 @@ export function getTransactionsByUserId(userId: string): Transaction[] {
       return false;
     })
     .sort((a, b) => {
-      const dateA = new Date(`${a.date}T${a.time || '00:00'}`);
-      const dateB = new Date(`${b.date}T${b.time || '00:00'}`);
-      return dateB.getTime() - dateA.getTime();
+      const timeA = new Date(`${a.date}T${a.time || '00:00'}`).getTime();
+      const timeB = new Date(`${b.date}T${b.time || '00:00'}`).getTime();
+      if (!isNaN(timeA) && !isNaN(timeB) && timeA !== timeB) {
+        return timeB - timeA;
+      }
+      const createdA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const createdB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      return createdB - createdA;
     });
 }
 
@@ -1204,7 +1282,8 @@ export function createTransaction(
     id: generateId(),
     createdAt: new Date().toISOString(),
   };
-  transactions.push(txn);
+  txn.updatedAt = txn.createdAt;
+  transactions.unshift(txn);
   setItem(KEYS.TRANSACTIONS, transactions);
 
   // NOTE: Auto-deductions paused per operational directive.
@@ -1216,7 +1295,11 @@ export function createTransaction(
     }
   }
 
-  pushFullSync({ transactions });
+  createTransactionNotifications(txn);
+  pushTransaction(txn);
+  broadcastTransactionUpdate(txn);
+  broadcastUserUpdate(data.userId);
+
   return txn;
 }
 
@@ -1235,11 +1318,16 @@ export function updateTransaction(
   const updatedTxn: Transaction = {
     ...oldTxn,
     ...updatedData,
+    updatedAt: new Date().toISOString(),
   };
 
   transactions[idx] = updatedTxn;
   setItem(KEYS.TRANSACTIONS, transactions);
-  pushFullSync({ transactions });
+  createTransactionNotifications(updatedTxn);
+  pushUpdateTransaction(updatedTxn);
+  broadcastTransactionUpdate(updatedTxn);
+  broadcastUserUpdate(updatedTxn.userId);
+
   return updatedTxn;
 }
 
@@ -1248,12 +1336,26 @@ export function deleteTransaction(id: string): boolean {
   const idx = transactions.findIndex(t => t.id === id);
   if (idx === -1) return false;
 
+  const deletedTxn = transactions[idx];
   // NOTE: Auto-deductions paused per operational directive.
   // Transaction deletions do not alter user balance.
 
   transactions.splice(idx, 1);
   setItem(KEYS.TRANSACTIONS, transactions);
-  pushFullSync({ transactions });
+  try {
+    const rawDeletedIds = localStorage.getItem('vestexa_deleted_transactions');
+    const parsedDeletedIds = rawDeletedIds ? JSON.parse(rawDeletedIds) : [];
+    const deletedIds = Array.isArray(parsedDeletedIds) ? parsedDeletedIds : [];
+    if (!deletedIds.includes(id)) {
+      localStorage.setItem('vestexa_deleted_transactions', JSON.stringify([...deletedIds, id]));
+    }
+  } catch (error) {
+    console.warn('[storage] Failed to retain transaction deletion:', error);
+  }
+  pushDeleteTransaction(id);
+  broadcastTransactionUpdate(undefined, id);
+  broadcastUserUpdate(deletedTxn.userId);
+
   return true;
 }
 
@@ -1457,18 +1559,118 @@ export function getNotifications(userId: string): AppNotification[] {
 }
 
 export function createNotification(
-  data: Omit<AppNotification, 'id' | 'createdAt' | 'isRead'>
+  data: Omit<AppNotification, 'id' | 'createdAt' | 'updatedAt' | 'isRead'>,
+  options?: { id?: string }
 ): AppNotification {
   const list = getItem<AppNotification>(KEYS.NOTIFICATIONS);
+  const existing = options?.id ? list.find(notification => notification.id === options.id) : undefined;
+  if (existing) return existing;
+
+  const now = new Date().toISOString();
   const item: AppNotification = {
     ...data,
-    id: generateId(),
+    id: options?.id || generateId(),
     isRead: false,
-    createdAt: new Date().toISOString(),
+    createdAt: now,
+    updatedAt: now,
   };
   list.push(item);
   setItem(KEYS.NOTIFICATIONS, list);
+  pushNotification(item).catch(error => {
+    console.warn('[storage] Failed to synchronize notification:', error);
+  });
+  broadcastNotificationUpdate(item);
   return item;
+}
+
+function createTransactionNotifications(transaction: Transaction): void {
+  const label = `${transaction.category} ${transaction.narration}`.toLowerCase();
+  const isCreditLock = /credit[\s_-]*lock/.test(label);
+  const description = transaction.narration.trim() || transaction.category;
+  const events: Array<{
+    eventType: NonNullable<AppNotification['eventType']>;
+    title: string;
+    type: AppNotification['type'];
+    message: string;
+  }> = [];
+
+  if (isCreditLock) {
+    events.push({
+      eventType: 'credit_lock',
+      title: 'Credit Locked',
+      type: 'warning',
+      message: `A credit of ${transaction.amount} is locked. ${description}`,
+    });
+  } else {
+    events.push({
+      eventType: transaction.type,
+      title: transaction.type === 'credit' ? 'Credit Received' : 'Debit Recorded',
+      type: transaction.type === 'credit' ? 'success' : 'info',
+      message: `${transaction.type === 'credit' ? 'Credit' : 'Debit'} of ${transaction.amount} recorded. ${description}`,
+    });
+  }
+
+  if (transaction.status === 'failed') {
+    events.push({
+      eventType: 'failed',
+      title: 'Transaction Failed',
+      type: 'danger',
+      message: `The transaction for ${transaction.amount} failed. ${description}`,
+    });
+  } else if (transaction.status === 'completed') {
+    events.push({
+      eventType: 'successful',
+      title: 'Transaction Successful',
+      type: 'success',
+      message: `The transaction for ${transaction.amount} completed successfully. ${description}`,
+    });
+  } else {
+    const statusTitle = transaction.status === 'locked'
+      ? 'Transaction Locked'
+      : transaction.status === 'blocked'
+        ? 'Transaction Blocked'
+        : 'Transaction Pending';
+    events.push({
+      eventType: 'pending',
+      title: statusTitle,
+      type: 'warning',
+      message: `The transaction for ${transaction.amount} is ${transaction.status}. ${description}`,
+    });
+  }
+
+  for (const event of events) {
+    createNotification(
+      {
+        userId: transaction.userId,
+        title: event.title,
+        message: event.message,
+        type: event.type,
+        transactionId: transaction.id,
+        eventType: event.eventType,
+      },
+      { id: `transaction-${transaction.id}-${event.eventType}` }
+    );
+  }
+}
+
+export function broadcastNotificationUpdate(notification?: AppNotification, deletedId?: string): void {
+  try {
+    window.dispatchEvent(new CustomEvent('vestexa_notifications_updated', {
+      detail: { notification, deletedId, notifications: getItem<AppNotification>(KEYS.NOTIFICATIONS) },
+    }));
+    window.dispatchEvent(new CustomEvent('storage'));
+  } catch {
+    // ignore
+  }
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const channel = new BroadcastChannel('vestexa_channel');
+      channel.postMessage({ type: 'notification_updated', notification, deletedId, timestamp: Date.now() });
+      channel.close();
+    }
+  } catch {
+    // ignore
+  }
 }
 
 export function markNotificationRead(id: string): void {
@@ -1476,7 +1678,12 @@ export function markNotificationRead(id: string): void {
   const idx = list.findIndex(n => n.id === id);
   if (idx !== -1) {
     list[idx].isRead = true;
+    list[idx].updatedAt = new Date().toISOString();
     setItem(KEYS.NOTIFICATIONS, list);
+    pushNotification(list[idx]).catch(error => {
+      console.warn('[storage] Failed to synchronize notification read state:', error);
+    });
+    broadcastNotificationUpdate(list[idx]);
   }
 }
 
@@ -1484,11 +1691,19 @@ export function markAllNotificationsRead(userId: string): void {
   const list = getItem<AppNotification>(KEYS.NOTIFICATIONS);
   const updated = list.map(n => {
     if (n.userId === userId || n.userId === 'all') {
-      return { ...n, isRead: true };
+      return { ...n, isRead: true, updatedAt: new Date().toISOString() };
     }
     return n;
   });
   setItem(KEYS.NOTIFICATIONS, updated);
+  updated
+    .filter(notification => (notification.userId === userId || notification.userId === 'all') && notification.isRead)
+    .forEach(notification => {
+      pushNotification(notification).catch(error => {
+        console.warn('[storage] Failed to synchronize notification read state:', error);
+      });
+    });
+  broadcastNotificationUpdate();
 }
 
 export function deleteNotification(id: string): boolean {
@@ -1497,6 +1712,18 @@ export function deleteNotification(id: string): boolean {
   if (idx === -1) return false;
   list.splice(idx, 1);
   setItem(KEYS.NOTIFICATIONS, list);
+  try {
+    const deletedIds = getItem<string>(KEYS.DELETED_NOTIFICATIONS);
+    if (!deletedIds.includes(id)) {
+      setItem(KEYS.DELETED_NOTIFICATIONS, [...deletedIds, id]);
+    }
+  } catch (error) {
+    console.warn('[storage] Failed to retain notification deletion:', error);
+  }
+  pushDeleteNotification(id).catch(error => {
+    console.warn('[storage] Failed to synchronize notification deletion:', error);
+  });
+  broadcastNotificationUpdate(undefined, id);
   return true;
 }
 
@@ -1647,5 +1874,3 @@ export async function syncMasterStorage(): Promise<void> {
     applyServerStorageToLocal(data);
   }
 }
-
-

@@ -20,15 +20,37 @@ function readDatabase() {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
     if (fs.existsSync(DB_FILE)) {
-      return JSON.parse(fs.readFileSync(DB_FILE, 'utf-8'));
+      const database = JSON.parse(fs.readFileSync(DB_FILE, 'utf-8'));
+      database.deletedTransactionIds = Array.isArray(database.deletedTransactionIds) ? database.deletedTransactionIds : [];
+      database.deletedNotificationIds = Array.isArray(database.deletedNotificationIds) ? database.deletedNotificationIds : [];
+      return database;
     }
     const initial = getInitialDatabase();
+    initial.deletedTransactionIds = [];
+    initial.deletedNotificationIds = [];
     fs.writeFileSync(DB_FILE, JSON.stringify(initial, null, 2), 'utf-8');
     return initial;
   } catch (e) {
     console.error('Error reading db:', e);
   }
-  return getInitialDatabase();
+  return { ...getInitialDatabase(), deletedNotificationIds: [], deletedTransactionIds: [] };
+}
+
+function mergeTransactions(existing, incoming, deletedIds) {
+  const deleted = new Set(deletedIds);
+  const transactions = new Map();
+  const timestamp = transaction => new Date(transaction.updatedAt || transaction.createdAt || 0).getTime() || 0;
+  for (const transaction of existing) {
+    if (transaction && transaction.id && !deleted.has(transaction.id)) {
+      transactions.set(transaction.id, transaction);
+    }
+  }
+  for (const transaction of incoming) {
+    if (!transaction || !transaction.id || deleted.has(transaction.id)) continue;
+    const current = transactions.get(transaction.id);
+    if (!current || timestamp(transaction) >= timestamp(current)) transactions.set(transaction.id, transaction);
+  }
+  return Array.from(transactions.values()).sort((a, b) => timestamp(b) - timestamp(a));
 }
 
 function writeDatabase(data) {
@@ -74,6 +96,23 @@ function sendJson(res, statusCode, data) {
   res.setHeader('Access-Control-Allow-Headers', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   res.end(JSON.stringify(data));
+}
+
+function mergeNotifications(existing, incoming, deletedIds) {
+  const deleted = new Set(deletedIds);
+  const notifications = new Map();
+  const timestamp = notification => new Date(notification.updatedAt || notification.createdAt || 0).getTime() || 0;
+  for (const notification of existing) {
+    if (notification && notification.id && !deleted.has(notification.id)) notifications.set(notification.id, notification);
+  }
+  for (const notification of incoming) {
+    if (!notification || !notification.id || deleted.has(notification.id)) continue;
+    const current = notifications.get(notification.id);
+    if (!current || timestamp(notification) >= timestamp(current)) {
+      notifications.set(notification.id, notification);
+    }
+  }
+  return Array.from(notifications.values()).sort((a, b) => timestamp(b) - timestamp(a));
 }
 
 const MIME_TYPES = {
@@ -139,7 +178,13 @@ const server = http.createServer(async (req, res) => {
 
     for (const key of ['users', 'transactions', 'admins', 'investmentPlans', 'userInvestments', 'withdrawals', 'notifications', 'loans', 'beneficiaries', 'appSettings']) {
       if (body[key]) {
-        db[key] = body[key];
+        if (key === 'notifications') {
+          db.notifications = mergeNotifications(db.notifications || [], body.notifications, db.deletedNotificationIds || []);
+        } else if (key === 'transactions') {
+          db.transactions = mergeTransactions(db.transactions || [], body.transactions, db.deletedTransactionIds || []);
+        } else {
+          db[key] = body[key];
+        }
         modified = true;
       }
     }
@@ -149,6 +194,78 @@ const server = http.createServer(async (req, res) => {
       broadcastSSE({ type: 'storage_synced', version: db.version, timestamp: Date.now() });
     }
     sendJson(res, 200, { success: true, version: db.version });
+    return;
+  }
+
+  if (url === '/api/transactions/upsert' && req.method === 'POST') {
+    const { transaction } = await parseJsonBody(req);
+    if (!transaction || !transaction.id || !transaction.userId) {
+      sendJson(res, 400, { success: false, error: 'Invalid transaction' });
+      return;
+    }
+    const db = readDatabase();
+    if ((db.deletedTransactionIds || []).includes(transaction.id)) {
+      sendJson(res, 409, { success: false, error: 'Transaction was deleted' });
+      return;
+    }
+    db.transactions = mergeTransactions(db.transactions || [], [transaction], db.deletedTransactionIds || []);
+    writeDatabase(db);
+    broadcastSSE({ type: 'transaction_updated', transaction, timestamp: Date.now() });
+    sendJson(res, 200, { success: true });
+    return;
+  }
+
+  if (url === '/api/transactions/delete' && req.method === 'POST') {
+    const { transactionId } = await parseJsonBody(req);
+    if (!transactionId) {
+      sendJson(res, 400, { success: false, error: 'Missing transactionId' });
+      return;
+    }
+    const db = readDatabase();
+    db.deletedTransactionIds = Array.isArray(db.deletedTransactionIds) ? db.deletedTransactionIds : [];
+    if (!db.deletedTransactionIds.includes(transactionId)) {
+      db.deletedTransactionIds.push(transactionId);
+    }
+    db.transactions = (db.transactions || []).filter(transaction => transaction.id !== transactionId);
+    writeDatabase(db);
+    broadcastSSE({ type: 'transaction_deleted', transactionId, timestamp: Date.now() });
+    sendJson(res, 200, { success: true });
+    return;
+  }
+
+  if (url === '/api/notifications/upsert' && req.method === 'POST') {
+    const { notification } = await parseJsonBody(req);
+    if (!notification || !notification.id || !notification.userId || !notification.title || !notification.message) {
+      sendJson(res, 400, { success: false, error: 'Invalid notification' });
+      return;
+    }
+    const db = readDatabase();
+    if ((db.deletedNotificationIds || []).includes(notification.id)) {
+      sendJson(res, 409, { success: false, error: 'Notification was deleted' });
+      return;
+    }
+    db.notifications = mergeNotifications(db.notifications || [], [notification], db.deletedNotificationIds || []);
+    writeDatabase(db);
+    broadcastSSE({ type: 'notification_updated', notification, timestamp: Date.now() });
+    sendJson(res, 200, { success: true });
+    return;
+  }
+
+  if (url === '/api/notifications/delete' && req.method === 'POST') {
+    const { notificationId } = await parseJsonBody(req);
+    if (!notificationId) {
+      sendJson(res, 400, { success: false, error: 'Missing notificationId' });
+      return;
+    }
+    const db = readDatabase();
+    db.deletedNotificationIds = Array.isArray(db.deletedNotificationIds) ? db.deletedNotificationIds : [];
+    if (!db.deletedNotificationIds.includes(notificationId)) {
+      db.deletedNotificationIds.push(notificationId);
+    }
+    db.notifications = (db.notifications || []).filter(notification => notification.id !== notificationId);
+    writeDatabase(db);
+    broadcastSSE({ type: 'notification_deleted', notificationId, timestamp: Date.now() });
+    sendJson(res, 200, { success: true });
     return;
   }
 
@@ -229,12 +346,48 @@ const server = http.createServer(async (req, res) => {
           restrictedAt: undefined,
           restrictedBy: undefined,
           restrictionRef: undefined,
+          transferRestriction: undefined,
         };
       }
       return u;
     });
     writeDatabase(db);
     broadcastSSE({ type: 'restriction_updated', userIds: targetIds, isRestricted: false, timestamp: Date.now() });
+    sendJson(res, 200, { success: true, count });
+    return;
+  }
+
+  if (url === '/api/users/transfer-restriction' && req.method === 'POST') {
+    const { userIds, restriction } = await parseJsonBody(req);
+    if (!Array.isArray(userIds) || userIds.length === 0) {
+      sendJson(res, 400, { success: false, error: 'Missing userIds' });
+      return;
+    }
+    if (restriction !== null && (
+      !restriction ||
+      typeof restriction.header !== 'string' ||
+      typeof restriction.reason !== 'string' ||
+      typeof restriction.restrictedAt !== 'string' ||
+      typeof restriction.restrictedBy !== 'string'
+    )) {
+      sendJson(res, 400, { success: false, error: 'Invalid transfer restriction' });
+      return;
+    }
+    const db = readDatabase();
+    const idSet = new Set(userIds);
+    let count = 0;
+    db.users = db.users.map(user => {
+      if (!idSet.has(user.id)) return user;
+      count++;
+      return { ...user, transferRestriction: restriction || undefined };
+    });
+    writeDatabase(db);
+    broadcastSSE({
+      type: 'transfer_restriction_updated',
+      userIds,
+      restriction,
+      timestamp: Date.now(),
+    });
     sendJson(res, 200, { success: true, count });
     return;
   }

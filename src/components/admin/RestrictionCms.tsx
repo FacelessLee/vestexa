@@ -4,6 +4,7 @@ import {
   getUsers,
   getRestrictedUsers,
   restrictUsers,
+  restrictUserTransfers,
   liftUserRestriction,
   liftMassRestrictions,
 } from '../../lib/storage';
@@ -21,6 +22,8 @@ interface PresetTemplate {
   header: string;
   body: string;
 }
+
+type RestrictionType = 'account' | 'transfer';
 
 const PRESET_TEMPLATES: PresetTemplate[] = [
   {
@@ -71,6 +74,7 @@ export const RestrictionCms: React.FC<RestrictionCmsProps> = ({
   // CMS Form State
   const [subjectHeader, setSubjectHeader] = useState('');
   const [reasonBody, setReasonBody] = useState('');
+  const [restrictionType, setRestrictionType] = useState<RestrictionType>('account');
   const [statusMessage, setStatusMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
   // Active Ledger multi-selection
@@ -84,7 +88,12 @@ export const RestrictionCms: React.FC<RestrictionCmsProps> = ({
     if (preselectedUserId) {
       setSelectedUserIds([preselectedUserId]);
       const targetUser = users.find(u => u.id === preselectedUserId);
-      if (targetUser && targetUser.isRestricted) {
+      if (targetUser?.transferRestriction && !targetUser.isRestricted) {
+        setRestrictionType('transfer');
+        setSubjectHeader(targetUser.transferRestriction.header);
+        setReasonBody(targetUser.transferRestriction.reason);
+      } else if (targetUser && targetUser.isRestricted) {
+        setRestrictionType('account');
         setSubjectHeader(targetUser.restrictionHeader || '');
         setReasonBody(targetUser.restrictionReason || '');
       }
@@ -109,12 +118,12 @@ export const RestrictionCms: React.FC<RestrictionCmsProps> = ({
 
     if (!matchesSearch) return false;
 
-    if (filterTab === 'unrestricted') return !u.isRestricted;
-    if (filterTab === 'restricted') return Boolean(u.isRestricted);
+    if (filterTab === 'unrestricted') return !u.isRestricted && !u.transferRestriction;
+    if (filterTab === 'restricted') return Boolean(u.isRestricted || u.transferRestriction);
     return true;
   });
 
-  const restrictedUsers = users.filter((u) => Boolean(u.isRestricted));
+  const restrictedUsers = users.filter((u) => Boolean(u.isRestricted || u.transferRestriction));
 
   // Selection handlers
   const toggleUserSelection = (userId: string) => {
@@ -138,7 +147,7 @@ export const RestrictionCms: React.FC<RestrictionCmsProps> = ({
   };
 
   // Submit Restriction CMS
-  const handleApplyRestriction = (e: React.FormEvent) => {
+  const handleApplyRestriction = async (e: React.FormEvent) => {
     e.preventDefault();
     if (selectedUserIds.length === 0) {
       showNotice('Please select at least one customer account to restrict.', 'error');
@@ -154,49 +163,74 @@ export const RestrictionCms: React.FC<RestrictionCmsProps> = ({
     }
 
     const adminName = admin ? `${admin.fullName} (${admin.email})` : 'Platform Admin';
-    const result = restrictUsers(selectedUserIds, subjectHeader, reasonBody, adminName);
+    const result = restrictionType === 'transfer'
+      ? await restrictUserTransfers(selectedUserIds, subjectHeader, reasonBody, adminName)
+      : restrictUsers(selectedUserIds, subjectHeader, reasonBody, adminName);
 
     if (result.success) {
       showNotice(
-        `Successfully restricted access for ${result.count} customer account(s). Target users will immediately receive the blurred popup lockout.`,
+        restrictionType === 'transfer'
+          ? `Transfer restriction applied to ${result.count} customer account(s). The restriction is synchronized across active sessions.`
+          : `Successfully restricted access for ${result.count} customer account(s). Target users will immediately receive the blurred popup lockout.`,
         'success'
       );
       loadUsers();
       // Keep selection or clear based on preference
       setSelectedUserIds([]);
     } else {
-      showNotice('Failed to apply restrictions. Please try again.', 'error');
+      showNotice(
+        restrictionType === 'transfer'
+          ? 'Transfer restriction was applied locally but could not be synchronized. Check the server and Supabase connection.'
+          : 'Failed to apply restrictions. Please try again.',
+        'error'
+      );
     }
   };
 
   // Single lift
-  const handleLiftSingle = (userId: string, userName: string) => {
-    if (window.confirm(`Lift access restriction for ${userName}? Their dashboard access will be immediately restored.`)) {
-      liftUserRestriction(userId);
+  const handleLiftSingle = async (userId: string, userName: string) => {
+    if (window.confirm(`Lift all active restrictions for ${userName}?`)) {
+      const result = await liftUserRestriction(userId);
       loadUsers();
-      showNotice(`Access restriction lifted for ${userName}.`, 'success');
+      showNotice(
+        result.success
+          ? `Restrictions lifted for ${userName}.`
+          : `Restrictions were lifted locally but could not be synchronized for ${userName}.`,
+        result.success ? 'success' : 'error'
+      );
     }
   };
 
   // Mass lift
-  const handleLiftMass = () => {
+  const handleLiftMass = async () => {
     if (ledgerSelectedIds.length === 0) return;
     if (
       window.confirm(
-        `Lift access restrictions for ${ledgerSelectedIds.length} selected customer accounts? All will immediately regain access.`
+        `Lift all restrictions for ${ledgerSelectedIds.length} selected customer accounts?`
       )
     ) {
-      const res = liftMassRestrictions(ledgerSelectedIds);
+      const res = await liftMassRestrictions(ledgerSelectedIds);
       loadUsers();
       setLedgerSelectedIds([]);
-      showNotice(`Successfully lifted restrictions for ${res.count} customer accounts.`, 'success');
+      showNotice(
+        res.success
+          ? `Successfully lifted restrictions for ${res.count} customer accounts.`
+          : 'Restrictions were lifted locally but could not be synchronized. Check the server and Supabase connection.',
+        res.success ? 'success' : 'error'
+      );
     }
   };
 
   const handleEditExistingNotice = (targetUser: User) => {
     setSelectedUserIds([targetUser.id]);
-    setSubjectHeader(targetUser.restrictionHeader || '');
-    setReasonBody(targetUser.restrictionReason || '');
+    const editTransferRestriction = Boolean(targetUser.transferRestriction && !targetUser.isRestricted);
+    setRestrictionType(editTransferRestriction ? 'transfer' : 'account');
+    setSubjectHeader(editTransferRestriction
+      ? targetUser.transferRestriction?.header || ''
+      : targetUser.restrictionHeader || '');
+    setReasonBody(editTransferRestriction
+      ? targetUser.transferRestriction?.reason || ''
+      : targetUser.restrictionReason || '');
     // Scroll up smoothly to CMS editor
     window.scrollTo({ top: 0, behavior: 'smooth' });
     showNotice(`Loaded restriction parameters for ${targetUser.fullName} into editor.`, 'success');
@@ -222,11 +256,11 @@ export const RestrictionCms: React.FC<RestrictionCmsProps> = ({
               </span>
             </span>
             <h1 className={`text-3xl font-display font-black tracking-tight ${isDark ? 'text-white' : 'text-neutral-900'}`}>
-              Customer Access Restriction CMS
+              Customer Restrictions CMS
             </h1>
           </div>
           <p className={`text-sm ${isDark ? 'text-gray-400' : 'text-neutral-600'}`}>
-            Manage account freezes and configure high-priority non-dismissible lockout notices with mass customer assignment.
+            Manage full account lockouts and transfer-only restrictions with synchronized customer assignment.
           </p>
         </div>
 
@@ -244,7 +278,7 @@ export const RestrictionCms: React.FC<RestrictionCmsProps> = ({
           <div className={`px-4 py-2 rounded-2xl border text-center ${
             isDark ? 'bg-emerald-500/10 border-emerald-500/20' : 'bg-emerald-50 border-emerald-200'
           }`}>
-            <span className="text-[10px] uppercase font-bold tracking-wider text-emerald-500 block">Active</span>
+            <span className="text-[10px] uppercase font-bold tracking-wider text-emerald-500 block">Unrestricted</span>
             <span className="text-lg font-black font-display text-emerald-500">
               {users.length - restrictedUsers.length}
             </span>
@@ -326,7 +360,7 @@ export const RestrictionCms: React.FC<RestrictionCmsProps> = ({
                     : isDark ? 'text-gray-400 hover:text-white' : 'text-neutral-600 hover:text-neutral-900'
                 }`}
               >
-                Active ({users.length - restrictedUsers.length})
+                Unrestricted ({users.length - restrictedUsers.length})
               </button>
               <button
                 type="button"
@@ -425,9 +459,11 @@ export const RestrictionCms: React.FC<RestrictionCmsProps> = ({
                         <span className={`text-xs font-bold truncate ${isDark ? 'text-white' : 'text-neutral-900'}`}>
                           {u.fullName}
                         </span>
-                        {u.isRestricted ? (
+                        {u.isRestricted || u.transferRestriction ? (
                           <span className="px-2 py-0.5 rounded text-[9px] font-extrabold bg-red-500/20 text-red-400 border border-red-500/30 uppercase shrink-0">
-                            Restricted
+                            {u.isRestricted && u.transferRestriction
+                              ? 'Access + Transfer'
+                              : u.isRestricted ? 'Access Restricted' : 'Transfers Restricted'}
                           </span>
                         ) : (
                           <span className="px-2 py-0.5 rounded text-[9px] font-extrabold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 uppercase shrink-0">
@@ -470,11 +506,37 @@ export const RestrictionCms: React.FC<RestrictionCmsProps> = ({
                 Compose Restriction Directive
               </h3>
               <p className={`text-xs ${isDark ? 'text-gray-400' : 'text-neutral-500'}`}>
-                Configure the bold popup header and reason body presented to the locked-out customers.
+                Choose whether to lock dashboard access or prevent transfer dispatch, then configure the message users see.
+              </p>
+            </div>
+
+            <div>
+              <label className={`block text-xs font-bold uppercase tracking-wider mb-2 ${
+                isDark ? 'text-gray-400' : 'text-neutral-600'
+              }`}>
+                Restriction type
+              </label>
+              <select
+                value={restrictionType}
+                onChange={(event) => setRestrictionType(event.target.value as RestrictionType)}
+                className={`w-full rounded-2xl px-4 py-3 border text-sm font-semibold focus:border-red-500 focus:outline-none ${
+                  isDark
+                    ? 'bg-[#0B0F14] border-white/10 text-white'
+                    : 'bg-neutral-50 border-neutral-200 text-neutral-900'
+                }`}
+              >
+                <option value="account">Full dashboard access restriction</option>
+                <option value="transfer">Inside dashboard — block transfers</option>
+              </select>
+              <p className={`text-[11px] mt-1.5 ${isDark ? 'text-gray-500' : 'text-neutral-500'}`}>
+                {restrictionType === 'transfer'
+                  ? 'Users can use the dashboard and enter transfer details, but dispatch is blocked with your message.'
+                  : 'Users are locked out of the dashboard until an administrator lifts the restriction.'}
               </p>
             </div>
 
             {/* Rapid Preset Chips */}
+            {restrictionType === 'account' && (
             <div>
               <label className={`block text-xs font-bold uppercase tracking-wider mb-2 ${
                 isDark ? 'text-gray-400' : 'text-neutral-600'
@@ -500,6 +562,7 @@ export const RestrictionCms: React.FC<RestrictionCmsProps> = ({
                 ))}
               </div>
             </div>
+            )}
 
             {/* Header / Subject (Bold at top of popup) */}
             <div>
@@ -507,9 +570,9 @@ export const RestrictionCms: React.FC<RestrictionCmsProps> = ({
                 <label className={`block text-xs font-bold uppercase tracking-wider ${
                   isDark ? 'text-gray-400' : 'text-neutral-600'
                 }`}>
-                  Subject / Header <span className="text-red-500">*</span>
+                  {restrictionType === 'transfer' ? 'Notification title' : 'Subject / Header'} <span className="text-red-500">*</span>
                   <span className="ml-2 font-normal lowercase text-[11px] text-gray-500">
-                    (displayed very bold at the top of the popup message)
+                    (displayed at the top of the user notification)
                   </span>
                 </label>
                 <span className="text-[10px] font-mono text-gray-500">{subjectHeader.length} chars</span>
@@ -519,7 +582,7 @@ export const RestrictionCms: React.FC<RestrictionCmsProps> = ({
                 required
                 value={subjectHeader}
                 onChange={(e) => setSubjectHeader(e.target.value)}
-                placeholder="e.g. Account Access Suspended – Compliance Audit Required"
+                placeholder={restrictionType === 'transfer' ? 'e.g. Transfers temporarily unavailable' : 'e.g. Account Access Suspended'}
                 className={`w-full rounded-2xl px-4 py-3 border text-sm font-extrabold tracking-tight transition-colors focus:border-red-500 focus:outline-none ${
                   isDark
                     ? 'bg-[#0B0F14] border-white/10 text-white placeholder-gray-600'
@@ -534,9 +597,9 @@ export const RestrictionCms: React.FC<RestrictionCmsProps> = ({
                 <label className={`block text-xs font-bold uppercase tracking-wider ${
                   isDark ? 'text-gray-400' : 'text-neutral-600'
                 }`}>
-                  Reason(s) & Directives Body <span className="text-red-500">*</span>
+                  {restrictionType === 'transfer' ? 'Transfer restriction message' : 'Reason(s) & Directives Body'} <span className="text-red-500">*</span>
                   <span className="ml-2 font-normal lowercase text-[11px] text-gray-500">
-                    (detailed explanation & instructions)
+                    (the message displayed when dispatch is attempted)
                   </span>
                 </label>
                 <span className="text-[10px] font-mono text-gray-500">{reasonBody.length} chars</span>
@@ -546,7 +609,9 @@ export const RestrictionCms: React.FC<RestrictionCmsProps> = ({
                 required
                 value={reasonBody}
                 onChange={(e) => setReasonBody(e.target.value)}
-                placeholder="Provide explicit reasons for the restriction, compliance mandates, and contact instructions..."
+                placeholder={restrictionType === 'transfer'
+                  ? 'Explain why the transfer cannot be dispatched...'
+                  : 'Provide explicit reasons for the restriction, compliance mandates, and contact instructions...'}
                 className={`w-full rounded-2xl px-4 py-3 border text-sm leading-relaxed transition-colors focus:border-red-500 focus:outline-none font-sans ${
                   isDark
                     ? 'bg-[#0B0F14] border-white/10 text-white placeholder-gray-600'
@@ -560,23 +625,40 @@ export const RestrictionCms: React.FC<RestrictionCmsProps> = ({
               <div className="flex items-center justify-between mb-2">
                 <span className="text-[10px] uppercase font-bold tracking-widest text-gray-400 flex items-center gap-1.5">
                   <span className="material-symbols-outlined text-sm text-vestexa-coral">visibility</span>
-                  Live Modal Preview (What targeted customers will see)
+                  Live Preview (What targeted customers will see)
                 </span>
-                <span className="text-[10px] font-mono text-red-400 font-bold">Blurred Background Lock</span>
+                <span className="text-[10px] font-mono text-red-400 font-bold">
+                  {restrictionType === 'transfer' ? 'Dispatch blocked' : 'Dashboard lockout'}
+                </span>
               </div>
 
-              {/* Mini Modal Preview Card — Styled like Homepage Legal Notice */}
-              <div className="rounded-[24px] bg-white border border-black/10 p-6 text-center shadow-2xl">
-                <h4 className="text-xl sm:text-2xl font-bold text-neutral-900 tracking-tight leading-tight mb-3">
-                  {subjectHeader || 'Local Regulatory Notice'}
-                </h4>
-                <p className="text-xs sm:text-[13px] text-neutral-600 leading-relaxed mb-5 font-normal max-h-28 overflow-y-auto whitespace-pre-line text-center">
-                  {reasonBody || 'Reason(s) and directives for this account restriction will appear here in the same format as the homepage regulatory notice...'}
-                </p>
-                <div className="inline-flex items-center justify-center h-[40px] px-8 rounded-full bg-black text-white font-semibold text-xs transition-all shadow-[0_4px_14px_rgba(0,0,0,0.25)]">
-                  Log out
+              {restrictionType === 'transfer' ? (
+                <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-5">
+                  <div className="flex items-start gap-3">
+                    <span className="material-symbols-outlined text-amber-500">warning</span>
+                    <div>
+                      <h4 className="text-sm font-bold text-neutral-100">
+                        {subjectHeader || 'Transfer restriction'}
+                      </h4>
+                      <p className="text-xs text-neutral-300 leading-relaxed mt-1 whitespace-pre-line">
+                        {reasonBody || 'Your transfer cannot be dispatched. The administrator message will appear here.'}
+                      </p>
+                    </div>
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <div className="rounded-[24px] bg-white border border-black/10 p-6 text-center shadow-2xl">
+                  <h4 className="text-xl sm:text-2xl font-bold text-neutral-900 tracking-tight leading-tight mb-3">
+                    {subjectHeader || 'Local Regulatory Notice'}
+                  </h4>
+                  <p className="text-xs sm:text-[13px] text-neutral-600 leading-relaxed mb-5 font-normal max-h-28 overflow-y-auto whitespace-pre-line text-center">
+                    {reasonBody || 'Reason(s) and directives for this account restriction will appear here in the same format as the homepage regulatory notice...'}
+                  </p>
+                  <div className="inline-flex items-center justify-center h-[40px] px-8 rounded-full bg-black text-white font-semibold text-xs transition-all shadow-[0_4px_14px_rgba(0,0,0,0.25)]">
+                    Log out
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Submit Button */}
@@ -590,14 +672,18 @@ export const RestrictionCms: React.FC<RestrictionCmsProps> = ({
                     : 'bg-gray-700 text-gray-400 cursor-not-allowed'
                 }`}
               >
-                <span className="material-symbols-outlined text-lg">lock</span>
+                <span className="material-symbols-outlined text-lg">
+                  {restrictionType === 'transfer' ? 'block' : 'lock'}
+                </span>
                 <span>
-                  Apply Restriction to {selectedUserIds.length}{' '}
+                  Apply {restrictionType === 'transfer' ? 'Transfer Block' : 'Access Restriction'} to {selectedUserIds.length}{' '}
                   {selectedUserIds.length === 1 ? 'Customer' : 'Customers'}
                 </span>
               </button>
               <p className="text-center text-[11px] text-gray-500 mt-2">
-                Targeted users will instantly have their dashboard blurred and locked upon next navigation or poll.
+                {restrictionType === 'transfer'
+                  ? 'The transfer block synchronizes across active sessions and prevents dispatch without limiting dashboard access.'
+                  : 'Targeted users will instantly have their dashboard blurred and locked upon next navigation or poll.'}
               </p>
             </div>
           </form>
@@ -656,7 +742,7 @@ export const RestrictionCms: React.FC<RestrictionCmsProps> = ({
                   />
                 </th>
                 <th className="py-3 px-4">Customer</th>
-                <th className="py-3 px-4">Restriction Subject (Header)</th>
+                <th className="py-3 px-4">Restriction</th>
                 <th className="py-3 px-4">Date Imposed</th>
                 <th className="py-3 px-4">Admin Authority</th>
                 <th className="py-3 px-4 text-right">Actions</th>
@@ -665,6 +751,19 @@ export const RestrictionCms: React.FC<RestrictionCmsProps> = ({
             <tbody className="divide-y divide-white/5">
               {restrictedUsers.map((u) => {
                 const isSelectedInLedger = ledgerSelectedIds.includes(u.id);
+                const transferRestriction = u.transferRestriction;
+                const displayedHeader = u.isRestricted
+                  ? u.restrictionHeader
+                  : transferRestriction?.header;
+                const displayedReason = u.isRestricted
+                  ? u.restrictionReason
+                  : transferRestriction?.reason;
+                const restrictedAt = u.isRestricted
+                  ? u.restrictedAt
+                  : transferRestriction?.restrictedAt;
+                const restrictedBy = u.isRestricted
+                  ? u.restrictedBy
+                  : transferRestriction?.restrictedBy;
                 return (
                   <tr
                     key={u.id}
@@ -711,14 +810,19 @@ export const RestrictionCms: React.FC<RestrictionCmsProps> = ({
                     </td>
                     <td className="py-3.5 px-4">
                       <div className={`font-bold text-xs ${isDark ? 'text-red-400' : 'text-red-600'}`}>
-                        {u.restrictionHeader || 'No subject header recorded'}
+                        {u.isRestricted && transferRestriction
+                          ? 'Dashboard access + transfer block'
+                          : u.isRestricted ? 'Dashboard access' : 'Inside dashboard — transfers'}
+                      </div>
+                      <div className={`font-semibold text-xs mt-1 ${isDark ? 'text-white' : 'text-neutral-900'}`}>
+                        {displayedHeader || 'No subject header recorded'}
                       </div>
                       <div className="text-[11px] text-gray-400 truncate max-w-xs mt-0.5">
-                        {u.restrictionReason}
+                        {displayedReason}
                       </div>
                     </td>
                     <td className="py-3.5 px-4 font-mono text-[11px] text-gray-400">
-                      {u.restrictedAt ? new Date(u.restrictedAt).toLocaleDateString('en-US', {
+                      {restrictedAt ? new Date(restrictedAt).toLocaleDateString('en-US', {
                         month: 'short',
                         day: 'numeric',
                         year: 'numeric',
@@ -727,7 +831,7 @@ export const RestrictionCms: React.FC<RestrictionCmsProps> = ({
                       }) : 'Recent'}
                     </td>
                     <td className="py-3.5 px-4 text-gray-400 text-xs">
-                      {u.restrictedBy || 'System Admin'}
+                      {restrictedBy || 'System Admin'}
                     </td>
                     <td className="py-3.5 px-4 text-right">
                       <div className="flex items-center justify-end gap-2">
@@ -772,4 +876,3 @@ export const RestrictionCms: React.FC<RestrictionCmsProps> = ({
     </div>
   );
 };
-

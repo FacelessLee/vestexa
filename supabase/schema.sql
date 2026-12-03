@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS public.users (
   restricted_at TIMESTAMPTZ,
   restricted_by TEXT,
   restriction_ref TEXT,
+  transfer_restriction JSONB,
   card_number TEXT,
   card_holder_name TEXT,
   card_last4 TEXT DEFAULT '4092',
@@ -49,6 +50,9 @@ CREATE TABLE IF NOT EXISTS public.users (
   quick_transfer_contacts JSONB DEFAULT '[]'::jsonb,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+ALTER TABLE public.users
+  ADD COLUMN IF NOT EXISTS transfer_restriction JSONB;
 
 -- 2. Create Admins Table
 CREATE TABLE IF NOT EXISTS public.admins (
@@ -73,8 +77,12 @@ CREATE TABLE IF NOT EXISTS public.transactions (
   time TEXT NOT NULL,
   category TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'completed',
-  created_at TIMESTAMPTZ DEFAULT NOW()
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+ALTER TABLE public.transactions
+  ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
 
 -- 4. Create Investment Plans Table
 CREATE TABLE IF NOT EXISTS public.investment_plans (
@@ -155,8 +163,16 @@ CREATE TABLE IF NOT EXISTS public.notifications (
   type TEXT NOT NULL DEFAULT 'info',
   is_read BOOLEAN DEFAULT FALSE,
   link TEXT,
-  created_at TIMESTAMPTZ DEFAULT NOW()
+  transaction_id TEXT,
+  event_type TEXT,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+ALTER TABLE public.notifications
+  ADD COLUMN IF NOT EXISTS transaction_id TEXT,
+  ADD COLUMN IF NOT EXISTS event_type TEXT,
+  ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
 
 -- 10. Create App Settings Table
 CREATE TABLE IF NOT EXISTS public.app_settings (
@@ -205,6 +221,13 @@ END $$;
 DO $$
 BEGIN
   ALTER PUBLICATION supabase_realtime ADD TABLE public.transactions;
+EXCEPTION WHEN duplicate_object THEN
+  NULL;
+END $$;
+
+DO $$
+BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.notifications;
 EXCEPTION WHEN duplicate_object THEN
   NULL;
 END $$;
@@ -320,4 +343,3 @@ VALUES
 ('plan-4', 'Venture High-Yield Sprint (Promo)', 1000, 15000, 12.0, 'weekly', 21, 'promo', TRUE, TRUE),
 ('plan-5', 'Crypto Staking & Liquidity Pool', 2500, 100000, 1.8, 'daily', 45, 'main', TRUE, TRUE)
 ON CONFLICT (id) DO NOTHING;
-

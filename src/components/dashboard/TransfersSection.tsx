@@ -45,6 +45,7 @@ export const TransfersSection: React.FC<TransfersSectionProps> = ({
   const [showPinModal, setShowPinModal] = useState(false);
   const [showReceiptModal, setShowReceiptModal] = useState(false);
   const [completedTxn, setCompletedTxn] = useState<any>(null);
+  const [transferRestrictionNotice, setTransferRestrictionNotice] = useState<{ header: string; reason: string } | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -68,6 +69,15 @@ export const TransfersSection: React.FC<TransfersSectionProps> = ({
     e.preventDefault();
     setErrorMsg('');
 
+    const freshUser = getUserById(user.id) || user;
+    if (freshUser.transferRestriction) {
+      setTransferRestrictionNotice({
+        header: freshUser.transferRestriction.header,
+        reason: freshUser.transferRestriction.reason,
+      });
+      return;
+    }
+
     const numAmount = parseFloat(amount);
     if (isNaN(numAmount) || numAmount <= 0) {
       setErrorMsg('Please enter a valid transfer amount.');
@@ -79,7 +89,6 @@ export const TransfersSection: React.FC<TransfersSectionProps> = ({
     const fee = numAmount * feeRate;
     const totalDeduction = numAmount + fee;
 
-    const freshUser = getUserById(user.id) || user;
     if (freshUser.balance < totalDeduction) {
       setErrorMsg(`Insufficient balance. Required: ${formatCurrency(totalDeduction)} (incl. ${settings.commissionFee}% processing fee).`);
       return;
@@ -108,6 +117,15 @@ export const TransfersSection: React.FC<TransfersSectionProps> = ({
     setErrorMsg('');
 
     const freshUser = getUserById(user.id) || user;
+    if (freshUser.transferRestriction) {
+      setTransferRestrictionNotice({
+        header: freshUser.transferRestriction.header,
+        reason: freshUser.transferRestriction.reason,
+      });
+      setShowPinModal(false);
+      setIsSubmitting(false);
+      return;
+    }
     if (freshUser.pin && pin !== freshUser.pin) {
       setErrorMsg('Incorrect 4-digit Security PIN. Please try again.');
       setIsSubmitting(false);
@@ -214,6 +232,40 @@ export const TransfersSection: React.FC<TransfersSectionProps> = ({
 
   return (
     <div className="space-y-8">
+      {transferRestrictionNotice && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="transfer-restriction-title"
+          aria-describedby="transfer-restriction-message"
+          className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+        >
+          <div className={`w-full max-w-md rounded-3xl border p-6 shadow-2xl ${
+            isDark ? 'bg-[#161B22] border-amber-500/30 text-white' : 'bg-white border-amber-200 text-slate-900'
+          }`}>
+            <div className="flex items-start gap-3">
+              <span className="material-symbols-outlined text-amber-500">warning</span>
+              <div>
+                <h2 id="transfer-restriction-title" className="text-lg font-bold">
+                  {transferRestrictionNotice.header}
+                </h2>
+                <p id="transfer-restriction-message" className={`mt-2 text-sm leading-relaxed whitespace-pre-line ${
+                  isDark ? 'text-gray-300' : 'text-slate-600'
+                }`}>
+                  {transferRestrictionNotice.reason}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTransferRestrictionNotice(null)}
+              className="mt-6 w-full rounded-full bg-vestexa-coral px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-vestexa-coral-hover"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      )}
       {/* Header */}
       <div>
         <h1 className={`text-3xl sm:text-4xl font-display font-extrabold tracking-tight mb-2 ${

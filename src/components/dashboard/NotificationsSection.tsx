@@ -22,6 +22,23 @@ export const NotificationsSection: React.FC<NotificationsSectionProps> = ({
 
   useEffect(() => {
     loadNotifications();
+    const handleNotificationUpdate = () => loadNotifications();
+    window.addEventListener('vestexa_notifications_updated', handleNotificationUpdate);
+    window.addEventListener('storage', handleNotificationUpdate);
+
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      channel = new BroadcastChannel('vestexa_channel');
+      channel.onmessage = event => {
+        if (event.data?.type === 'notification_updated') handleNotificationUpdate();
+      };
+    }
+
+    return () => {
+      window.removeEventListener('vestexa_notifications_updated', handleNotificationUpdate);
+      window.removeEventListener('storage', handleNotificationUpdate);
+      channel?.close();
+    };
   }, [user.id]);
 
   const loadNotifications = () => {

@@ -36,6 +36,7 @@ const CATEGORIES = [
   'Dividend',
   'Interest',
   'Withdrawal',
+  'Credit Lock',
   'Fee',
   'Refund',
   'Salary',
@@ -87,7 +88,7 @@ export const AdminDashboard: React.FC = () => {
   const [txDate, setTxDate] = useState(new Date().toISOString().split('T')[0]);
   const [txTime, setTxTime] = useState(new Date().toTimeString().slice(0, 5));
   const [txCategory, setTxCategory] = useState('Wire Transfer');
-  const [txStatus, setTxStatus] = useState<'completed' | 'pending' | 'processing'>('completed');
+  const [txStatus, setTxStatus] = useState<Transaction['status']>('completed');
 
   // Edit transaction state
   const [editingTxn, setEditingTxn] = useState<Transaction | null>(null);
@@ -98,7 +99,7 @@ export const AdminDashboard: React.FC = () => {
   const [editDate, setEditDate] = useState('');
   const [editTime, setEditTime] = useState('');
   const [editCategory, setEditCategory] = useState('Wire Transfer');
-  const [editStatus, setEditStatus] = useState<'completed' | 'pending' | 'processing'>('completed');
+  const [editStatus, setEditStatus] = useState<Transaction['status']>('completed');
 
   // Set balance form
   const [balanceUserId, setBalanceUserId] = useState('');
@@ -159,11 +160,18 @@ export const AdminDashboard: React.FC = () => {
     const handleAdminUpdate = () => {
       refreshAdmins();
     };
+    const handleTxnUpdate = () => {
+      if (selectedUserId) {
+        setUserTransactions(getTransactionsByUserId(selectedUserId));
+      }
+    };
 
     window.addEventListener('vestexa_user_updated', handleUserUpdate);
     window.addEventListener('vestexa_admins_updated', handleAdminUpdate);
+    window.addEventListener('vestexa_transactions_updated', handleTxnUpdate);
     window.addEventListener('storage', handleUserUpdate);
     window.addEventListener('storage', handleAdminUpdate);
+    window.addEventListener('storage', handleTxnUpdate);
 
     let bc: BroadcastChannel | null = null;
     try {
@@ -174,6 +182,8 @@ export const AdminDashboard: React.FC = () => {
             handleUserUpdate();
           } else if (event.data?.type === 'admin_updated') {
             handleAdminUpdate();
+          } else if (event.data?.type === 'transaction_updated') {
+            handleTxnUpdate();
           }
         };
       }
@@ -184,13 +194,15 @@ export const AdminDashboard: React.FC = () => {
     return () => {
       window.removeEventListener('vestexa_user_updated', handleUserUpdate);
       window.removeEventListener('vestexa_admins_updated', handleAdminUpdate);
+      window.removeEventListener('vestexa_transactions_updated', handleTxnUpdate);
       window.removeEventListener('storage', handleUserUpdate);
       window.removeEventListener('storage', handleAdminUpdate);
+      window.removeEventListener('storage', handleTxnUpdate);
       if (bc) {
         bc.close();
       }
     };
-  }, [admin]);
+  }, [admin, selectedUserId]);
 
   useEffect(() => {
     if (selectedUserId) {
@@ -1863,7 +1875,7 @@ export const AdminDashboard: React.FC = () => {
                           </label>
                           <select
                             value={txStatus}
-                            onChange={(e) => setTxStatus(e.target.value as 'completed' | 'pending' | 'processing')}
+                            onChange={(e) => setTxStatus(e.target.value as Transaction['status'])}
                             className={`w-full text-sm rounded-2xl px-4 py-3.5 border focus:border-vestexa-coral focus:ring-0 focus:outline-none transition-colors cursor-pointer ${
                               isDark ? 'bg-[#0B0F14] text-white border-gray-800' : 'bg-neutral-50 text-neutral-900 border-neutral-200'
                             }`}
@@ -1871,6 +1883,9 @@ export const AdminDashboard: React.FC = () => {
                             <option value="completed">Completed</option>
                             <option value="pending">Pending</option>
                             <option value="processing">Processing</option>
+                            <option value="failed">Failed</option>
+                            <option value="locked">Locked</option>
+                            <option value="blocked">Blocked</option>
                           </select>
                         </div>
                       </div>
@@ -2113,7 +2128,7 @@ export const AdminDashboard: React.FC = () => {
                           <label className={`block text-xs font-bold uppercase tracking-wider mb-2 ${isDark ? 'text-gray-400' : 'text-neutral-600'}`}>Status</label>
                           <select
                             value={editStatus}
-                            onChange={(e) => setEditStatus(e.target.value as 'completed' | 'pending' | 'processing')}
+                            onChange={(e) => setEditStatus(e.target.value as Transaction['status'])}
                             className={`w-full text-sm rounded-2xl px-4 py-3 border focus:border-vestexa-coral focus:ring-0 focus:outline-none ${
                               isDark ? 'bg-[#0B0F14] text-white border-gray-800' : 'bg-neutral-50 text-neutral-900 border-neutral-200'
                             }`}
@@ -2121,6 +2136,9 @@ export const AdminDashboard: React.FC = () => {
                             <option value="completed">Completed</option>
                             <option value="pending">Pending</option>
                             <option value="processing">Processing</option>
+                            <option value="failed">Failed</option>
+                            <option value="locked">Locked</option>
+                            <option value="blocked">Blocked</option>
                           </select>
                         </div>
                       </div>

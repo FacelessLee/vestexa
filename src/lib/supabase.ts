@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
-import type { User, Transaction, InvestmentPlan, Admin } from './storage';
+import type { User, Transaction, InvestmentPlan, Admin, AppNotification, TransferRestriction } from './storage';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || 'https://qcdfolwdhwmsifxpyfdu.supabase.co';
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFjZGZvbHdkaHdtc2lmeHB5ZmR1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODk2NDgxNjUsImV4cCI6MjEwNTIyNDE2NX0.d2UGBH9aix7MeiZK8NP1plE7sVXzjVZYfqLf2zvPJvo';
@@ -46,6 +46,7 @@ export function mapDbUserToUser(row: any): User {
     restrictedAt: row.restricted_at || undefined,
     restrictedBy: row.restricted_by || undefined,
     restrictionRef: row.restriction_ref || undefined,
+    transferRestriction: row.transfer_restriction || undefined,
     cardNumber: row.card_number,
     cardHolderName: row.card_holder_name,
     cardLast4: row.card_last4 || '4092',
@@ -94,6 +95,7 @@ export function mapUserToDbUser(user: Partial<User>): Record<string, any> {
   if (user.restrictedAt !== undefined) mapped.restricted_at = user.restrictedAt;
   if (user.restrictedBy !== undefined) mapped.restricted_by = user.restrictedBy;
   if (user.restrictionRef !== undefined) mapped.restriction_ref = user.restrictionRef;
+  if (user.transferRestriction !== undefined) mapped.transfer_restriction = user.transferRestriction;
   if (user.cardNumber !== undefined) mapped.card_number = user.cardNumber;
   if (user.cardHolderName !== undefined) mapped.card_holder_name = user.cardHolderName;
   if (user.cardLast4 !== undefined) mapped.card_last4 = user.cardLast4;
@@ -142,6 +144,72 @@ export function mapAdminToDbAdmin(admin: Partial<Admin>): Record<string, any> {
   if (admin.fullName !== undefined) mapped.full_name = admin.fullName;
   if (admin.role !== undefined) mapped.role = admin.role;
   if (admin.isSuperAdmin !== undefined) mapped.is_super_admin = admin.isSuperAdmin;
+  return mapped;
+}
+
+export function mapDbTransactionToTransaction(row: any): Transaction {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    type: row.type === 'debit' ? 'debit' : 'credit',
+    amount: typeof row.amount === 'number' ? row.amount : parseFloat(row.amount || '0'),
+    narration: row.narration || '',
+    senderInfo: row.sender_info || '',
+    date: row.date || new Date().toISOString().split('T')[0],
+    time: row.time || new Date().toTimeString().slice(0, 5),
+    category: row.category || 'General',
+    status: (row.status || 'completed') as Transaction['status'],
+    createdAt: row.created_at || new Date().toISOString(),
+    updatedAt: row.updated_at || row.created_at || new Date().toISOString(),
+  };
+}
+
+export function mapTransactionToDbTransaction(txn: Partial<Transaction>): Record<string, any> {
+  const mapped: Record<string, any> = {};
+  if (txn.id !== undefined) mapped.id = txn.id;
+  if (txn.userId !== undefined) mapped.user_id = txn.userId;
+  if (txn.type !== undefined) mapped.type = txn.type;
+  if (txn.amount !== undefined) mapped.amount = txn.amount;
+  if (txn.narration !== undefined) mapped.narration = txn.narration;
+  if (txn.senderInfo !== undefined) mapped.sender_info = txn.senderInfo;
+  if (txn.date !== undefined) mapped.date = txn.date;
+  if (txn.time !== undefined) mapped.time = txn.time;
+  if (txn.category !== undefined) mapped.category = txn.category;
+  if (txn.status !== undefined) mapped.status = txn.status;
+  if (txn.createdAt !== undefined) mapped.created_at = txn.createdAt;
+  if (txn.updatedAt !== undefined) mapped.updated_at = txn.updatedAt;
+  return mapped;
+}
+
+export function mapDbNotificationToNotification(row: any): AppNotification {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    title: row.title || '',
+    message: row.message || '',
+    type: row.type || 'info',
+    isRead: Boolean(row.is_read),
+    link: row.link || undefined,
+    transactionId: row.transaction_id || undefined,
+    eventType: row.event_type || undefined,
+    createdAt: row.created_at || new Date().toISOString(),
+    updatedAt: row.updated_at || row.created_at || new Date().toISOString(),
+  };
+}
+
+export function mapNotificationToDbNotification(notification: Partial<AppNotification>): Record<string, any> {
+  const mapped: Record<string, any> = {};
+  if (notification.id !== undefined) mapped.id = notification.id;
+  if (notification.userId !== undefined) mapped.user_id = notification.userId;
+  if (notification.title !== undefined) mapped.title = notification.title;
+  if (notification.message !== undefined) mapped.message = notification.message;
+  if (notification.type !== undefined) mapped.type = notification.type;
+  if (notification.isRead !== undefined) mapped.is_read = notification.isRead;
+  if (notification.link !== undefined) mapped.link = notification.link;
+  if (notification.transactionId !== undefined) mapped.transaction_id = notification.transactionId;
+  if (notification.eventType !== undefined) mapped.event_type = notification.eventType;
+  if (notification.createdAt !== undefined) mapped.created_at = notification.createdAt;
+  if (notification.updatedAt !== undefined) mapped.updated_at = notification.updatedAt;
   return mapped;
 }
 
@@ -285,7 +353,7 @@ export async function liftUserRestrictionInSupabase(userIds: string[] | string):
   try {
     const list = Array.isArray(userIds) ? userIds : [userIds];
     for (const rawId of list) {
-      await supabase
+      const { error } = await supabase
         .from('users')
         .update({
           is_restricted: false,
@@ -294,12 +362,38 @@ export async function liftUserRestrictionInSupabase(userIds: string[] | string):
           restricted_at: null,
           restricted_by: null,
           restriction_ref: null,
+          transfer_restriction: null,
         })
         .eq('id', rawId);
+      if (error) {
+        console.warn('[supabase] Failed to lift user restriction:', error.message);
+        return false;
+      }
     }
     return true;
   } catch (err) {
     console.warn('[supabase] Exception in liftUserRestrictionInSupabase:', err);
+    return false;
+  }
+}
+
+export async function updateTransferRestrictionInSupabase(
+  userIds: string[],
+  restriction: TransferRestriction | null
+): Promise<boolean> {
+  if (!isSupabaseConfigured || userIds.length === 0) return false;
+  try {
+    const { error } = await supabase
+      .from('users')
+      .update({ transfer_restriction: restriction })
+      .in('id', userIds);
+    if (error) {
+      console.warn('[supabase] Failed to update transfer restriction:', error.message);
+      return false;
+    }
+    return true;
+  } catch (error) {
+    console.warn('[supabase] Exception in updateTransferRestrictionInSupabase:', error);
     return false;
   }
 }
@@ -323,14 +417,172 @@ export async function updateUserProfileInSupabase(userId: string, profileData: P
   }
 }
 
+// ─── Transaction Database Operations ───
+
+export async function fetchTransactionsFromSupabase(): Promise<Transaction[] | null> {
+  if (!isSupabaseConfigured) return null;
+  try {
+    const { data, error } = await supabase
+      .from('transactions')
+      .select('*')
+      .order('created_at', { ascending: false });
+    if (error || !data) {
+      console.warn('[supabase] Error querying transactions:', error?.message);
+      return null;
+    }
+    return data.map(mapDbTransactionToTransaction);
+  } catch (err) {
+    console.warn('[supabase] Exception in fetchTransactionsFromSupabase:', err);
+    return null;
+  }
+}
+
+export async function createTransactionInSupabase(txn: Transaction): Promise<boolean> {
+  if (!isSupabaseConfigured) return false;
+  try {
+    const mapped = mapTransactionToDbTransaction(txn);
+    const { error } = await supabase
+      .from('transactions')
+      .upsert(mapped, { onConflict: 'id' });
+    if (error) {
+      console.warn('[supabase] Failed to create/update transaction in Supabase:', error.message);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('[supabase] Exception in createTransactionInSupabase:', err);
+    return false;
+  }
+}
+
+export async function updateTransactionInSupabase(txn: Transaction): Promise<boolean> {
+  if (!isSupabaseConfigured) return false;
+  try {
+    const mapped = mapTransactionToDbTransaction(txn);
+    const { error } = await supabase
+      .from('transactions')
+      .upsert(mapped, { onConflict: 'id' });
+    if (error) {
+      console.warn('[supabase] Failed to update transaction in Supabase:', error.message);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('[supabase] Exception in updateTransactionInSupabase:', err);
+    return false;
+  }
+}
+
+export async function deleteTransactionInSupabase(txnId: string): Promise<boolean> {
+  if (!isSupabaseConfigured) return false;
+  try {
+    const { error } = await supabase
+      .from('transactions')
+      .delete()
+      .eq('id', txnId);
+    if (error) {
+      console.warn('[supabase] Failed to delete transaction in Supabase:', error.message);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('[supabase] Exception in deleteTransactionInSupabase:', err);
+    return false;
+  }
+}
+
+export async function seedTransactionsToSupabaseIfEmpty(txns: Transaction[]): Promise<boolean> {
+  if (!isSupabaseConfigured || txns.length === 0) return false;
+  try {
+    const { count, error: countErr } = await supabase
+      .from('transactions')
+      .select('id', { count: 'exact', head: true });
+    if (countErr) return false;
+    if (count === 0) {
+      const rows = txns.map(mapTransactionToDbTransaction);
+      const { error: insertErr } = await supabase
+        .from('transactions')
+        .upsert(rows, { onConflict: 'id' });
+      if (insertErr) {
+        console.warn('[supabase] Failed to seed transactions to Supabase:', insertErr.message);
+        return false;
+      }
+      return true;
+    }
+    return false;
+  } catch (err) {
+    console.warn('[supabase] Exception in seedTransactionsToSupabaseIfEmpty:', err);
+    return false;
+  }
+}
+
+// ─── Notification Database Operations ───
+
+export async function fetchNotificationsFromSupabase(): Promise<AppNotification[] | null> {
+  if (!isSupabaseConfigured) return null;
+  try {
+    const { data, error } = await supabase
+      .from('notifications')
+      .select('*')
+      .order('created_at', { ascending: false });
+    if (error || !data) {
+      console.warn('[supabase] Error querying notifications:', error?.message);
+      return null;
+    }
+    return data.map(mapDbNotificationToNotification);
+  } catch (err) {
+    console.warn('[supabase] Exception in fetchNotificationsFromSupabase:', err);
+    return null;
+  }
+}
+
+export async function upsertNotificationInSupabase(notification: AppNotification): Promise<boolean> {
+  if (!isSupabaseConfigured) return false;
+  try {
+    const { error } = await supabase
+      .from('notifications')
+      .upsert(mapNotificationToDbNotification(notification), { onConflict: 'id' });
+    if (error) {
+      console.warn('[supabase] Failed to synchronize notification:', error.message);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('[supabase] Exception while synchronizing notification:', err);
+    return false;
+  }
+}
+
+export async function deleteNotificationInSupabase(notificationId: string): Promise<boolean> {
+  if (!isSupabaseConfigured) return false;
+  try {
+    const { error } = await supabase
+      .from('notifications')
+      .delete()
+      .eq('id', notificationId);
+    if (error) {
+      console.warn('[supabase] Failed to delete notification:', error.message);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('[supabase] Exception while deleting notification:', err);
+    return false;
+  }
+}
+
 // ─── Realtime Subscriptions (Native WebSockets) ───
 
 let realtimeChannel: any = null;
 let realtimeAdminChannel: any = null;
+let realtimeTransactionChannel: any = null;
+let realtimeNotificationChannel: any = null;
 
 export function initSupabaseRealtime(
   onUserUpdate: (user: User) => void,
-  onAdminUpdate?: (admin: Admin, eventType: string) => void
+  onAdminUpdate?: (admin: Admin, eventType: string) => void,
+  onTransactionUpdate?: (txn: Transaction, eventType: string) => void,
+  onNotificationUpdate?: (notification: AppNotification, eventType: string) => void
 ): void {
   if (!isSupabaseConfigured || typeof window === 'undefined') return;
 
@@ -339,6 +591,12 @@ export function initSupabaseRealtime(
   }
   if (realtimeAdminChannel) {
     supabase.removeChannel(realtimeAdminChannel);
+  }
+  if (realtimeTransactionChannel) {
+    supabase.removeChannel(realtimeTransactionChannel);
+  }
+  if (realtimeNotificationChannel) {
+    supabase.removeChannel(realtimeNotificationChannel);
   }
 
   realtimeChannel = supabase
@@ -376,5 +634,37 @@ export function initSupabaseRealtime(
       )
       .subscribe();
   }
-}
 
+  if (onTransactionUpdate) {
+    realtimeTransactionChannel = supabase
+      .channel('public:transactions:realtime')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'transactions' },
+        (payload) => {
+          const row = payload.new || payload.old;
+          if (row) {
+            const txn = mapDbTransactionToTransaction(row);
+            onTransactionUpdate(txn, payload.eventType);
+          }
+        }
+      )
+      .subscribe();
+  }
+
+  if (onNotificationUpdate) {
+    realtimeNotificationChannel = supabase
+      .channel('public:notifications:realtime')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'notifications' },
+        (payload) => {
+          const row = payload.new || payload.old;
+          if (row) {
+            onNotificationUpdate(mapDbNotificationToNotification(row), payload.eventType);
+          }
+        }
+      )
+      .subscribe();
+  }
+}
