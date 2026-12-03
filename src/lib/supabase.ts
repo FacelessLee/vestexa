@@ -458,10 +458,17 @@ async function upsertTransactionInSupabase(txn: Transaction): Promise<boolean> {
   try {
     const mapped = mapTransactionToDbTransaction(txn);
     for (let attempt = 0; attempt <= 2; attempt++) {
-      const { error } = await supabase
+      const { data, error } = await supabase
         .from('transactions')
-        .upsert(mapped, { onConflict: 'id' });
-      if (!error) return true;
+        .upsert(mapped, { onConflict: 'id' })
+        .select('id');
+      if (!error) {
+        const persisted = Boolean(data?.some(row => row.id === txn.id));
+        if (!persisted) {
+          console.warn('[supabase] Transaction upsert returned no persisted row:', txn.id);
+        }
+        return persisted;
+      }
 
       const unsupportedColumn = (['source', 'updated_at'] as const).find(column =>
         error.message.includes(`'${column}' column`)
@@ -483,12 +490,17 @@ async function upsertTransactionInSupabase(txn: Transaction): Promise<boolean> {
 export async function deleteTransactionInSupabase(txnId: string): Promise<boolean> {
   if (!isSupabaseConfigured) return false;
   try {
-    const { error } = await supabase
+    const { data, error } = await supabase
       .from('transactions')
       .delete()
-      .eq('id', txnId);
+      .eq('id', txnId)
+      .select('id');
     if (error) {
       console.warn('[supabase] Failed to delete transaction in Supabase:', error.message);
+      return false;
+    }
+    if (!data?.some(row => row.id === txnId)) {
+      console.warn('[supabase] Transaction delete matched no Supabase row:', txnId);
       return false;
     }
     return true;
