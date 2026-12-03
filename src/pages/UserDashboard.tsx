@@ -35,8 +35,7 @@ const getTransactionStatusLabel = (status: Transaction['status']): string => {
 
 const getTransactionStatusClass = (status: Transaction['status']): string => {
   if (status === 'completed') return 'text-emerald-500';
-  if (status === 'failed' || status === 'blocked') return 'text-red-500';
-  if (status === 'locked') return 'text-orange-500';
+  if (status === 'failed' || status === 'blocked' || status === 'locked') return 'text-red-600 dark:text-red-400 font-bold';
   return 'text-amber-500';
 };
 
@@ -863,7 +862,10 @@ export const UserDashboard: React.FC = () => {
                             isDark ? 'border-white/5 hover:bg-white/[0.03]' : 'border-neutral-100 hover:bg-neutral-50'
                           }`}>
                             <td className="px-5 py-4">
-                              <p className={`text-sm font-semibold ${isDark ? 'text-white' : 'text-neutral-900'}`}>
+                              <p className={`text-sm ${transaction.type === 'debit' || transaction.status === 'locked' || transaction.status === 'blocked'
+                                ? 'font-bold text-red-600 dark:text-red-400'
+                                : `font-semibold ${isDark ? 'text-white' : 'text-neutral-900'}`
+                              }`}>
                                 {transaction.narration}
                               </p>
                               <p className={`mt-1 text-xs ${isDark ? 'text-gray-400' : 'text-neutral-500'}`}>
@@ -884,7 +886,9 @@ export const UserDashboard: React.FC = () => {
                               </span>
                             </td>
                             <td className={`px-5 py-4 text-right font-mono text-sm font-bold ${
-                              transaction.type === 'credit' ? 'text-emerald-500' : isDark ? 'text-white' : 'text-neutral-900'
+                              transaction.type === 'credit' && transaction.status !== 'locked' && transaction.status !== 'blocked'
+                                ? 'text-emerald-500'
+                                : 'text-red-600 dark:text-red-400'
                             }`}>
                               {transaction.type === 'credit' ? '+' : '-'}{formatCurrency(transaction.amount)}
                             </td>
@@ -1917,7 +1921,11 @@ export const UserDashboard: React.FC = () => {
                                     </span>
                                   </div>
                                   <div className="min-w-0">
-                                    <p className={`text-sm font-semibold truncate ${isDark ? 'text-white' : 'text-neutral-900'}`}>{txn.narration}</p>
+                                    <p className={`text-sm truncate ${
+                                      txn.type === 'debit' || txn.status === 'locked' || txn.status === 'blocked'
+                                        ? 'font-bold text-red-600 dark:text-red-400'
+                                        : `font-semibold ${isDark ? 'text-white' : 'text-neutral-900'}`
+                                    }`}>{txn.narration}</p>
                                     <p className={`text-xs sm:hidden truncate ${isDark ? 'text-neutral-400' : 'text-neutral-500'}`}>{txn.category} • {formatDate(txn.date, txn.time)}</p>
                                   </div>
                                 </div>
@@ -1931,7 +1939,9 @@ export const UserDashboard: React.FC = () => {
                                 </div>
                                 <div className="col-span-7 sm:col-span-2 text-right">
                                   <p className={`font-mono text-sm font-bold ${
-                                    txn.type === 'credit' ? 'text-emerald-500' : isDark ? 'text-white' : 'text-neutral-900'
+                                    txn.type === 'credit' && txn.status !== 'locked' && txn.status !== 'blocked'
+                                      ? 'text-emerald-500'
+                                      : 'text-red-600 dark:text-red-400'
                                   }`}>
                                     {txn.type === 'credit' ? '+' : '-'}{formatCurrency(txn.amount)}
                                   </p>

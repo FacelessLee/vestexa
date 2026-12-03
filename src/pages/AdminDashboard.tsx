@@ -46,6 +46,15 @@ const CATEGORIES = [
   'Rental Income',
 ];
 
+const getTransactionStatusClass = (status: Transaction['status']): string => {
+  if (status === 'completed') return 'text-emerald-500';
+  if (status === 'locked' || status === 'blocked' || status === 'failed') return 'text-red-600 dark:text-red-400 font-bold';
+  return 'text-amber-500';
+};
+
+const getTransactionStatusLabel = (status: Transaction['status']): string =>
+  status.charAt(0).toUpperCase() + status.slice(1);
+
 export const AdminDashboard: React.FC = () => {
   const { admin, logoutAdmin } = useAuth();
   const navigate = useNavigate();
@@ -2200,7 +2209,11 @@ export const AdminDashboard: React.FC = () => {
                             idx % 2 === 1 ? (isDark ? 'bg-[#0D1117]/30' : 'bg-neutral-50/50') : ''
                           }`}
                         >
-                          <div className={`col-span-3 font-medium truncate ${isDark ? 'text-white' : 'text-neutral-900'}`}>{txn.narration}</div>
+                          <div className={`col-span-3 truncate ${
+                            txn.type === 'debit' || txn.status === 'locked' || txn.status === 'blocked'
+                              ? 'font-bold text-red-600 dark:text-red-400'
+                              : `font-medium ${isDark ? 'text-white' : 'text-neutral-900'}`
+                          }`}>{txn.narration}</div>
                           <div className={`col-span-2 truncate text-xs ${isDark ? 'text-gray-400' : 'text-neutral-500'}`}>{txn.senderInfo}</div>
                           <div className="col-span-2">
                             <span className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
@@ -2209,12 +2222,21 @@ export const AdminDashboard: React.FC = () => {
                           </div>
                           <div className={`col-span-2 text-xs font-medium ${isDark ? 'text-gray-400' : 'text-neutral-500'}`}>{txn.date} {txn.time}</div>
                           <div className="col-span-1">
-                            <span className={`text-xs font-extrabold ${txn.type === 'credit' ? 'text-emerald-500 dark:text-emerald-400' : 'text-vestexa-coral'}`}>
-                              {txn.type === 'credit' ? 'CR' : 'DR'}
-                            </span>
+                            <div className="flex flex-col gap-1">
+                              <span className={`text-xs font-extrabold ${txn.type === 'credit' ? 'text-emerald-500 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}>
+                                {txn.type === 'credit' ? 'CR' : 'DR'}
+                              </span>
+                              <span className={`text-[10px] ${getTransactionStatusClass(txn.status)}`}>
+                                {getTransactionStatusLabel(txn.status)}
+                              </span>
+                            </div>
                           </div>
                           <div className="col-span-2 text-right flex flex-col items-end gap-1.5">
-                            <span className={`font-mono font-bold ${txn.type === 'credit' ? 'text-emerald-500 dark:text-emerald-400' : (isDark ? 'text-white' : 'text-neutral-900')}`}>
+                            <span className={`font-mono font-bold ${
+                              txn.type === 'credit' && txn.status !== 'locked' && txn.status !== 'blocked'
+                                ? 'text-emerald-500 dark:text-emerald-400'
+                                : 'text-red-600 dark:text-red-400'
+                            }`}>
                               {txn.type === 'credit' ? '+' : '-'}{formatCurrency(txn.amount)}
                             </span>
                             <div className="flex items-center gap-2">

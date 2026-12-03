@@ -1298,11 +1298,11 @@ function storeTransaction(txn: Transaction, options?: { skipBalanceUpdate?: bool
   transactions.unshift(txn);
   setItem(KEYS.TRANSACTIONS, transactions);
 
-  // NOTE: Auto-deductions paused per operational directive.
-  // Credits add to balance; debit auto-deductions are paused.
+  // NOTE: Auto-deductions remain paused per operational directive.
+  // Only completed credits affect the balance. Locked and blocked transactions never do.
   if (!options?.skipBalanceUpdate) {
     const user = getUserById(txn.userId);
-    if (user && txn.type === 'credit') {
+    if (user && txn.type === 'credit' && txn.status === 'completed') {
       updateUserBalance(txn.userId, user.balance + txn.amount);
     }
   }
