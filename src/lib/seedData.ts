@@ -4,7 +4,6 @@ import {
   markSeeded,
   createUserWithId,
   createAdmin,
-  getTransactions,
   getInvestmentPlans,
   createInvestmentPlan,
   getUserInvestments,
@@ -40,9 +39,6 @@ export function seedDemoData(): void {
 
   if (isSeeded()) return;
 
-
-  // Preserve any existing transactions in localStorage so admin inputs are never lost
-  const existingTxns = getTransactions();
 
   // ─── Demo Users ───
 
@@ -139,153 +135,6 @@ export function seedDemoData(): void {
     role: 'admin',
     isSuperAdmin: false,
   });
-
-  // ─── Seed realistic transactions ───
-
-  const now = new Date();
-  const today = now.toISOString().split('T')[0];
-  const yesterday = new Date(now.getTime() - 86400000).toISOString().split('T')[0];
-  const twoDaysAgo = new Date(now.getTime() - 172800000).toISOString().split('T')[0];
-  const threeDaysAgo = new Date(now.getTime() - 259200000).toISOString().split('T')[0];
-  const fiveDaysAgo = new Date(now.getTime() - 432000000).toISOString().split('T')[0];
-  const oneWeekAgo = new Date(now.getTime() - 604800000).toISOString().split('T')[0];
-
-  const stonebridgeTxns = [
-    {
-      userId: stonebridge.id,
-      type: 'credit' as const,
-      amount: 1299.00,
-      narration: 'Interest on balance',
-      senderInfo: 'Vestexa Treasury',
-      date: today,
-      time: '14:45',
-      category: 'Interest',
-      status: 'completed' as const,
-    },
-    {
-      userId: stonebridge.id,
-      type: 'credit' as const,
-      amount: 800.00,
-      narration: 'Maintenance fee refund',
-      senderInfo: 'Vestexa Operations',
-      date: yesterday,
-      time: '09:30',
-      category: 'Deposit',
-      status: 'completed' as const,
-    },
-    {
-      userId: stonebridge.id,
-      type: 'debit' as const,
-      amount: 2450.00,
-      narration: 'Wire transfer to Goldman Sachs',
-      senderInfo: 'Stonebridge Rose',
-      date: twoDaysAgo,
-      time: '16:22',
-      category: 'Wire Transfer',
-      status: 'completed' as const,
-    },
-    {
-      userId: stonebridge.id,
-      type: 'credit' as const,
-      amount: 15000.00,
-      narration: 'Dividend payout — AAPL Q3',
-      senderInfo: 'Apple Inc. Investor Relations',
-      date: threeDaysAgo,
-      time: '11:00',
-      category: 'Dividend',
-      status: 'completed' as const,
-    },
-    {
-      userId: stonebridge.id,
-      type: 'credit' as const,
-      amount: 58000.00,
-      narration: 'Portfolio rebalance settlement',
-      senderInfo: 'Vestexa Investment Desk',
-      date: fiveDaysAgo,
-      time: '08:15',
-      category: 'Investment Return',
-      status: 'completed' as const,
-    },
-    {
-      userId: stonebridge.id,
-      type: 'debit' as const,
-      amount: 340.00,
-      narration: 'Annual premium card fee',
-      senderInfo: 'Vestexa Card Services',
-      date: oneWeekAgo,
-      time: '00:01',
-      category: 'Fee',
-      status: 'completed' as const,
-    },
-  ];
-
-  const billTxns = [
-    {
-      userId: bill.id,
-      type: 'credit' as const,
-      amount: 45000.00,
-      narration: 'Incoming wire — Ogden Enterprises LLC',
-      senderInfo: 'Chase Bank NA / Ogden Enterprises',
-      date: today,
-      time: '10:12',
-      category: 'Wire Transfer',
-      status: 'completed' as const,
-    },
-    {
-      userId: bill.id,
-      type: 'debit' as const,
-      amount: 12800.00,
-      narration: 'Real estate escrow deposit',
-      senderInfo: 'Bill Ogden',
-      date: yesterday,
-      time: '14:30',
-      category: 'Wire Transfer',
-      status: 'completed' as const,
-    },
-    {
-      userId: bill.id,
-      type: 'credit' as const,
-      amount: 3200.00,
-      narration: 'Treasury yield sweep — monthly',
-      senderInfo: 'Vestexa Treasury',
-      date: twoDaysAgo,
-      time: '06:00',
-      category: 'Interest',
-      status: 'completed' as const,
-    },
-    {
-      userId: bill.id,
-      type: 'credit' as const,
-      amount: 89750.00,
-      narration: 'Sale proceeds — MSFT 500 shares',
-      senderInfo: 'Vestexa Brokerage',
-      date: threeDaysAgo,
-      time: '15:45',
-      category: 'Investment Return',
-      status: 'completed' as const,
-    },
-    {
-      userId: bill.id,
-      type: 'debit' as const,
-      amount: 5600.00,
-      narration: 'International wire — HSBC London',
-      senderInfo: 'Bill Ogden',
-      date: fiveDaysAgo,
-      time: '13:20',
-      category: 'Wire Transfer',
-      status: 'completed' as const,
-    },
-  ];
-
-  const newSeedTxns = [...stonebridgeTxns, ...billTxns].map((t, i) => ({
-    ...t,
-    id: `seed-${Date.now()}-${i}`,
-    source: 'demo' as const,
-    createdAt: new Date().toISOString(),
-  }));
-
-  const mergedTxns = existingTxns.length > 0 ? existingTxns : newSeedTxns;
-  localStorage.setItem('vestexa_transactions', JSON.stringify(mergedTxns));
 
   // ─── Seed Beneficiaries ───
   seedBeneficiariesIfEmpty();

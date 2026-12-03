@@ -4,7 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import {
   getUsers,
   getTransactionsByUserId,
-  createTransaction,
+  createAdminTransaction,
   updateTransaction,
   deleteTransaction,
   updateUserBalance,
@@ -477,7 +477,7 @@ export const AdminDashboard: React.FC = () => {
     setBalanceUserId('');
   };
 
-  const handleCreateTransaction = (e: React.FormEvent) => {
+  const handleCreateTransaction = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedUserId) {
       showError('Select a user first');
@@ -497,7 +497,7 @@ export const AdminDashboard: React.FC = () => {
       return;
     }
 
-    createTransaction({
+    const transaction = await createAdminTransaction({
       userId: selectedUserId,
       source: 'admin',
       type: txType,
@@ -509,6 +509,10 @@ export const AdminDashboard: React.FC = () => {
       category: txCategory,
       status: txStatus,
     });
+    if (!transaction) {
+      showError('Transaction could not be saved to the database. Please try again.');
+      return;
+    }
 
     refreshUsers();
     setUserTransactions(getTransactionsByUserId(selectedUserId));
@@ -534,7 +538,7 @@ export const AdminDashboard: React.FC = () => {
     setEditStatus(txn.status);
   };
 
-  const handleSaveEditTxn = (e: React.FormEvent) => {
+  const handleSaveEditTxn = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingTxn) return;
 
@@ -544,7 +548,7 @@ export const AdminDashboard: React.FC = () => {
       return;
     }
 
-    const updated = updateTransaction(editingTxn.id, {
+    const updated = await updateTransaction(editingTxn.id, {
       type: editType,
       amount,
       narration: editNarration.trim(),
@@ -565,9 +569,9 @@ export const AdminDashboard: React.FC = () => {
     }
   };
 
-  const handleDeleteTxn = (txn: Transaction) => {
+  const handleDeleteTxn = async (txn: Transaction) => {
     if (window.confirm(`Are you sure you want to delete this ${txn.type} transaction of ${formatCurrency(txn.amount)}? This will automatically adjust the user balance.`)) {
-      const deleted = deleteTransaction(txn.id);
+      const deleted = await deleteTransaction(txn.id);
       if (deleted) {
         refreshUsers();
         setUserTransactions(getTransactionsByUserId(txn.userId));

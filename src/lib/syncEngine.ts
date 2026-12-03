@@ -29,7 +29,11 @@ let eventSource: EventSource | null = null;
 let isSyncing = false;
 let hasInitialized = false;
 const notificationDeletionSyncAt = new Map<string, number>();
-const transactionDeletionSyncAt = new Map<string, number>();
+
+function isAdminTransaction(transaction: any): boolean {
+  return transaction?.source === 'admin' ||
+    (typeof transaction?.id === 'string' && transaction.id.startsWith('admin-'));
+}
 
 function getDeletedNotificationIds(): string[] {
   try {
@@ -61,9 +65,13 @@ function getDeletedTransactionIds(): string[] {
 }
 
 function rememberTransactionDeletion(transactionId: string): void {
-  const ids = getDeletedTransactionIds();
-  if (!ids.includes(transactionId)) {
-    localStorage.setItem('vestexa_deleted_transactions', JSON.stringify([...ids, transactionId]));
+  try {
+    const ids = getDeletedTransactionIds();
+    if (!ids.includes(transactionId)) {
+      localStorage.setItem('vestexa_deleted_transactions', JSON.stringify([...ids, transactionId]));
+    }
+  } catch (error) {
+    console.warn('[syncEngine] Failed to retain transaction deletion:', error);
   }
 }
 
@@ -89,64 +97,9 @@ export async function fetchServerStorage(): Promise<any | null> {
       if (supabaseAdmins && supabaseAdmins.length > 0) {
         result.admins = supabaseAdmins;
       }
-      const deletedTransactionIds = Array.isArray(serverStorage?.deletedTransactionIds)
-        ? serverStorage.deletedTransactionIds
-        : [];
-      result.deletedTransactionIds = deletedTransactionIds;
-      const deletedTransactionSet = new Set(deletedTransactionIds);
-      const serverTransactions = Array.isArray(serverStorage?.transactions) ? serverStorage.transactions : [];
-      const serverTransactionMap = new Map<string, any>(
-        serverTransactions.map((transaction: any) => [transaction.id, transaction])
-      );
-      const remoteTransactionMap = new Map<string, any>();
-      const transactionTimestamp = (transaction: any) => {
-        const time = new Date(transaction.updatedAt || transaction.createdAt || 0).getTime();
-        return Number.isNaN(time) ? 0 : time;
-      };
-      for (const transaction of [...(supabaseTransactions || []), ...serverTransactions]) {
-        if (!transaction?.id || deletedTransactionSet.has(transaction.id)) continue;
-        const current = remoteTransactionMap.get(transaction.id);
-        if (!current || transactionTimestamp(transaction) >= transactionTimestamp(current)) {
-          remoteTransactionMap.set(transaction.id, transaction);
-        }
-      }
-      if (remoteTransactionMap.size > 0) {
-        result.transactions = Array.from(remoteTransactionMap.values());
-        const cloudTransactionMap = new Map<string, any>(
-          (supabaseTransactions || []).map(transaction => [transaction.id, transaction])
-        );
-        for (const transaction of remoteTransactionMap.values()) {
-          const cloudTransaction = cloudTransactionMap.get(transaction.id);
-          if (!cloudTransaction || transactionTimestamp(transaction) > transactionTimestamp(cloudTransaction)) {
-            createTransactionInSupabase(transaction).catch(error => {
-              console.warn('[syncEngine] Failed to migrate retained transaction to Supabase:', error);
-            });
-          }
-          const serverTransaction = serverTransactionMap.get(transaction.id);
-          if (serverStorage && (!serverTransaction || transactionTimestamp(transaction) > transactionTimestamp(serverTransaction))) {
-            pushTransactionToServer(transaction).catch(error => {
-              console.warn('[syncEngine] Failed to migrate retained transaction to server storage:', error);
-            });
-          }
-        }
-      } else {
-        const rawLocal = localStorage.getItem('vestexa_transactions');
-        let localTxns: any[] = [];
-        try {
-          if (rawLocal) localTxns = JSON.parse(rawLocal);
-        } catch {
-          console.warn('[syncEngine] Local transaction data is not valid JSON.');
-        }
-        const retainedLocalTransactions = localTxns.filter(transaction => !deletedTransactionSet.has(transaction.id));
-        if (retainedLocalTransactions.length > 0) {
-          retainedLocalTransactions.forEach(transaction => {
-            pushTransaction(transaction).catch(error => {
-              console.warn('[syncEngine] Failed to migrate local transaction:', error);
-            });
-          });
-          result.transactions = retainedLocalTransactions;
-        }
-      }
+      // Supabase is authoritative for transactions; stale server/local copies must never resurrect rows.
+      result.transactions = (supabaseTransactions || []).filter(isAdminTransaction);
+      result.deletedTransactionIds = [];
       const rawNotifications = localStorage.getItem('vestexa_notifications');
       let localNotifications: any[] = [];
       try {
@@ -232,7 +185,13 @@ export async function fetchServerStorage(): Promise<any | null> {
       headers: { 'Accept': 'application/json' },
     });
     if (!res.ok) return null;
-    return await res.json();
+    const serverData = await res.json();
+    return {
+      ...serverData,
+      transactions: Array.isArray(serverData.transactions)
+        ? serverData.transactions.filter(isAdminTransaction)
+        : [],
+    };
   } catch {
     return null;
   }
@@ -396,36 +355,27 @@ export async function pushDeleteAdmin(adminId: string): Promise<boolean> {
 }
 
 export async function pushTransaction(txn: any): Promise<boolean> {
+  if (!isAdminTransaction(txn)) return true;
   if (getDeletedTransactionIds().includes(txn.id)) return false;
-  const syncs: Promise<boolean>[] = [];
-  if (isSupabaseConfigured) {
-    syncs.push(createTransactionInSupabase(txn));
-  }
-  syncs.push(pushTransactionToServer(txn));
-  const results = await Promise.all(syncs);
-  return results.every(Boolean);
+  return isSupabaseConfigured
+    ? createTransactionInSupabase(txn)
+    : pushTransactionToServer(txn);
 }
 
 export async function pushUpdateTransaction(txn: any): Promise<boolean> {
+  if (!isAdminTransaction(txn)) return true;
   if (getDeletedTransactionIds().includes(txn.id)) return false;
-  const syncs: Promise<boolean>[] = [];
-  if (isSupabaseConfigured) {
-    syncs.push(updateTransactionInSupabase(txn));
-  }
-  syncs.push(pushTransactionToServer(txn));
-  const results = await Promise.all(syncs);
-  return results.every(Boolean);
+  return isSupabaseConfigured
+    ? updateTransactionInSupabase(txn)
+    : pushTransactionToServer(txn);
 }
 
 export async function pushDeleteTransaction(txnId: string): Promise<boolean> {
-  rememberTransactionDeletion(txnId);
-  const syncs: Promise<boolean>[] = [];
-  if (isSupabaseConfigured) {
-    syncs.push(deleteTransactionInSupabase(txnId));
-  }
-  syncs.push(pushTransactionDeletionToServer(txnId));
-  const results = await Promise.all(syncs);
-  return results.every(Boolean);
+  const synced = isSupabaseConfigured
+    ? await deleteTransactionInSupabase(txnId)
+    : await pushTransactionDeletionToServer(txnId);
+  if (synced) rememberTransactionDeletion(txnId);
+  return synced;
 }
 
 async function pushTransactionToServer(transaction: any): Promise<boolean> {
@@ -576,60 +526,16 @@ export function applyServerStorageToLocal(serverData: any): void {
       window.dispatchEvent(new CustomEvent('vestexa_admins_updated', { detail: { admins: merged } }));
     }
     if (Array.isArray(serverData.transactions)) {
-      const rawCurrent = localStorage.getItem('vestexa_transactions');
-      let localTxns: any[] = [];
-      try {
-        if (rawCurrent) localTxns = JSON.parse(rawCurrent);
-      } catch {
-        localTxns = [];
-      }
-      if (Array.isArray(serverData.deletedTransactionIds)) {
-        serverData.deletedTransactionIds.forEach((id: string) => rememberTransactionDeletion(id));
-      }
-      const deletedTransactionIds = new Set(getDeletedTransactionIds());
-      const txnMap = new Map<string, any>();
-      // Place server transactions first (canonical ground truth)
-      for (const st of serverData.transactions) {
-        if (st && st.id && !deletedTransactionIds.has(st.id)) txnMap.set(st.id, st);
-      }
-      const transactionTimestamp = (transaction: any) => {
-        const time = new Date(transaction.updatedAt || transaction.createdAt || 0).getTime();
-        return Number.isNaN(time) ? 0 : time;
-      };
-      // Preserve local transactions that have not reached the server or contain newer edits.
-      for (const lt of localTxns) {
-        if (!lt?.id || deletedTransactionIds.has(lt.id)) continue;
-        const serverTransaction = txnMap.get(lt.id);
-        if (!serverTransaction || transactionTimestamp(lt) > transactionTimestamp(serverTransaction)) {
-          txnMap.set(lt.id, lt);
-          pushTransaction(lt).catch(error => {
-            console.warn('[syncEngine] Failed to synchronize retained transaction:', error);
-          });
-        }
-      }
-      const merged = Array.from(txnMap.values()).sort((a, b) => {
+      const merged = serverData.transactions.filter(isAdminTransaction).sort((a: any, b: any) => {
         const timeA = new Date(`${a.date}T${a.time || '00:00'}`).getTime();
         const timeB = new Date(`${b.date}T${b.time || '00:00'}`).getTime();
-        if (!isNaN(timeA) && !isNaN(timeB) && timeA !== timeB) {
-          return timeB - timeA;
-        }
+        if (!isNaN(timeA) && !isNaN(timeB) && timeA !== timeB) return timeB - timeA;
         const createdA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
         const createdB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
         return createdB - createdA;
       });
       localStorage.setItem('vestexa_transactions', JSON.stringify(merged));
       window.dispatchEvent(new CustomEvent('vestexa_transactions_updated', { detail: { transactions: merged } }));
-      const now = Date.now();
-      for (const transactionId of deletedTransactionIds) {
-        const lastSynced = transactionDeletionSyncAt.get(transactionId) || 0;
-        if (now - lastSynced >= 30000) {
-          transactionDeletionSyncAt.set(transactionId, now);
-          pushDeleteTransaction(transactionId).catch(error => {
-            transactionDeletionSyncAt.delete(transactionId);
-            console.warn('[syncEngine] Failed to synchronize retained transaction deletion:', error);
-          });
-        }
-      }
     }
     if (Array.isArray(serverData.investmentPlans)) {
       localStorage.setItem('vestexa_investment_plans', JSON.stringify(serverData.investmentPlans));
@@ -790,6 +696,8 @@ export function initRealtimeSync(): void {
           let txns = rawTxns ? JSON.parse(rawTxns) : [];
           if (eventType === 'DELETE') {
             rememberTransactionDeletion(updatedTxn.id);
+            txns = txns.filter((t: any) => t.id !== updatedTxn.id);
+          } else if (!isAdminTransaction(updatedTxn)) {
             txns = txns.filter((t: any) => t.id !== updatedTxn.id);
           } else {
             if (getDeletedTransactionIds().includes(updatedTxn.id)) return;

@@ -5,7 +5,7 @@ import {
   getLoans,
   updateLoanStatus,
   getUserById,
-  createTransaction,
+  createAdminTransaction,
   createNotification,
 } from '../../lib/storage';
 
@@ -29,7 +29,7 @@ export const LoanManager: React.FC<LoanManagerProps> = ({ formatCurrency, users,
     setLoans(getLoans().filter(loan => assignedIds.has(loan.userId)));
   };
 
-  const handleStatusChange = (id: string, newStatus: LoanApplication['status']) => {
+  const handleStatusChange = async (id: string, newStatus: LoanApplication['status']) => {
     const updated = updateLoanStatus(id, newStatus);
     if (updated) {
       const user = getUserById(updated.userId);
@@ -37,7 +37,7 @@ export const LoanManager: React.FC<LoanManagerProps> = ({ formatCurrency, users,
 
       if (newStatus === 'approved' && user) {
         // Create deposit transaction for loan disbursement
-        createTransaction({
+        const transaction = await createAdminTransaction({
           userId: user.id,
           source: 'admin',
           type: 'credit',
@@ -49,6 +49,11 @@ export const LoanManager: React.FC<LoanManagerProps> = ({ formatCurrency, users,
           category: 'Deposit',
           status: 'completed',
         }, { skipBalanceUpdate: true });
+        if (!transaction) {
+          setMsg('Loan status changed, but its transaction could not be saved.');
+          setTimeout(() => setMsg(''), 4000);
+          return;
+        }
       }
 
       createNotification({

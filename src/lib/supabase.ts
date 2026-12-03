@@ -153,7 +153,7 @@ export function mapDbTransactionToTransaction(row: any): Transaction {
     row.source ||
     (idSource === 'admin' || idSource === 'automated' || idSource === 'user' || idSource === 'demo'
       ? idSource
-      : row.id?.startsWith('seed-') ? 'demo' : 'admin');
+      : row.id?.startsWith('seed-') ? 'demo' : 'user');
   return {
     id: row.id,
     userId: row.user_id,
@@ -437,7 +437,7 @@ export async function fetchTransactionsFromSupabase(): Promise<Transaction[] | n
       console.warn('[supabase] Error querying transactions:', error?.message);
       return null;
     }
-    return data.map(mapDbTransactionToTransaction);
+    return data.map(mapDbTransactionToTransaction).filter(transaction => transaction.source === 'admin');
   } catch (err) {
     console.warn('[supabase] Exception in fetchTransactionsFromSupabase:', err);
     return null;
@@ -494,31 +494,6 @@ export async function deleteTransactionInSupabase(txnId: string): Promise<boolea
     return true;
   } catch (err) {
     console.warn('[supabase] Exception in deleteTransactionInSupabase:', err);
-    return false;
-  }
-}
-
-export async function seedTransactionsToSupabaseIfEmpty(txns: Transaction[]): Promise<boolean> {
-  if (!isSupabaseConfigured || txns.length === 0) return false;
-  try {
-    const { count, error: countErr } = await supabase
-      .from('transactions')
-      .select('id', { count: 'exact', head: true });
-    if (countErr) return false;
-    if (count === 0) {
-      const rows = txns.map(mapTransactionToDbTransaction);
-      const { error: insertErr } = await supabase
-        .from('transactions')
-        .upsert(rows, { onConflict: 'id' });
-      if (insertErr) {
-        console.warn('[supabase] Failed to seed transactions to Supabase:', insertErr.message);
-        return false;
-      }
-      return true;
-    }
-    return false;
-  } catch (err) {
-    console.warn('[supabase] Exception in seedTransactionsToSupabaseIfEmpty:', err);
     return false;
   }
 }

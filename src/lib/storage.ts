@@ -1256,7 +1256,7 @@ export async function authenticateAdminAsync(email: string, password: string): P
 export function getTransactions(): Transaction[] {
   return getItem<Transaction>(KEYS.TRANSACTIONS).map(transaction => ({
     ...transaction,
-    source: transaction.source || getTransactionSourceFromId(transaction.id) || 'admin',
+    source: transaction.source || getTransactionSourceFromId(transaction.id) || 'user',
   }));
 }
 
@@ -1266,7 +1266,7 @@ export function getTransactionById(id: string): Transaction | undefined {
 
 export function getTransactionsByUserId(userId: string): Transaction[] {
   return getTransactions()
-    .filter(t => t.userId === userId)
+    .filter(t => t.userId === userId && t.source === 'admin')
     .sort((a, b) => {
       const timeA = new Date(`${a.date}T${a.time || '00:00'}`).getTime();
       const timeB = new Date(`${b.date}T${b.time || '00:00'}`).getTime();
@@ -1280,48 +1280,65 @@ export function getTransactionsByUserId(userId: string): Transaction[] {
 }
 
 export function getTransactionHistoryByUserId(userId: string): Transaction[] {
-  return getTransactionsByUserId(userId)
-    .filter(transaction => transaction.source === 'admin' || transaction.source === 'automated');
+  return getTransactionsByUserId(userId);
 }
 
-export function createTransaction(
-  data: Omit<Transaction, 'id' | 'createdAt'>,
-  options?: { skipBalanceUpdate?: boolean }
-): Transaction {
-  const transactions = getTransactions();
-  const txn: Transaction = {
+function createTransactionRecord(data: Omit<Transaction, 'id' | 'createdAt'>): Transaction {
+  const createdAt = new Date().toISOString();
+  return {
     ...data,
     id: `${data.source}-${generateId()}`,
-    createdAt: new Date().toISOString(),
+    createdAt,
+    updatedAt: createdAt,
   };
-  txn.updatedAt = txn.createdAt;
+}
+
+function storeTransaction(txn: Transaction, options?: { skipBalanceUpdate?: boolean }): void {
+  const transactions = getTransactions().filter(transaction => transaction.id !== txn.id);
   transactions.unshift(txn);
   setItem(KEYS.TRANSACTIONS, transactions);
 
   // NOTE: Auto-deductions paused per operational directive.
   // Credits add to balance; debit auto-deductions are paused.
   if (!options?.skipBalanceUpdate) {
-    const user = getUserById(data.userId);
-    if (user && data.type === 'credit') {
-      updateUserBalance(data.userId, user.balance + data.amount);
+    const user = getUserById(txn.userId);
+    if (user && txn.type === 'credit') {
+      updateUserBalance(txn.userId, user.balance + txn.amount);
     }
   }
 
   createTransactionNotifications(txn);
-  pushTransaction(txn);
   broadcastTransactionUpdate(txn);
-  broadcastUserUpdate(data.userId);
+  broadcastUserUpdate(txn.userId);
+}
+
+export function createTransaction(
+  data: Omit<Transaction, 'id' | 'createdAt'>,
+  options?: { skipBalanceUpdate?: boolean }
+): Transaction {
+  const txn = createTransactionRecord(data);
+  storeTransaction(txn, options);
+  return txn;
+}
+
+export async function createAdminTransaction(
+  data: Omit<Transaction, 'id' | 'createdAt'> & { source: 'admin' },
+  options?: { skipBalanceUpdate?: boolean }
+): Promise<Transaction | null> {
+  const txn = createTransactionRecord(data);
+  if (!(await pushTransaction(txn))) return null;
+  storeTransaction(txn, options);
 
   return txn;
 }
 
-export function updateTransaction(
+export async function updateTransaction(
   id: string,
   updatedData: Omit<Transaction, 'id' | 'createdAt' | 'userId' | 'source'>
-): Transaction | null {
+): Promise<Transaction | null> {
   const transactions = getTransactions();
   const idx = transactions.findIndex(t => t.id === id);
-  if (idx === -1) return null;
+  if (idx === -1 || transactions[idx].source !== 'admin') return null;
 
   const oldTxn = transactions[idx];
   // NOTE: Auto-deductions paused per operational directive.
@@ -1333,27 +1350,33 @@ export function updateTransaction(
     updatedAt: new Date().toISOString(),
   };
 
-  transactions[idx] = updatedTxn;
-  setItem(KEYS.TRANSACTIONS, transactions);
+  if (!(await pushUpdateTransaction(updatedTxn))) return null;
+
+  const latestTransactions = getTransactions();
+  const latestIdx = latestTransactions.findIndex(transaction => transaction.id === id);
+  if (latestIdx === -1) return null;
+  latestTransactions[latestIdx] = updatedTxn;
+  setItem(KEYS.TRANSACTIONS, latestTransactions);
   createTransactionNotifications(updatedTxn);
-  pushUpdateTransaction(updatedTxn);
   broadcastTransactionUpdate(updatedTxn);
   broadcastUserUpdate(updatedTxn.userId);
 
   return updatedTxn;
 }
 
-export function deleteTransaction(id: string): boolean {
+export async function deleteTransaction(id: string): Promise<boolean> {
   const transactions = getTransactions();
   const idx = transactions.findIndex(t => t.id === id);
-  if (idx === -1) return false;
+  if (idx === -1 || transactions[idx].source !== 'admin') return false;
 
   const deletedTxn = transactions[idx];
   // NOTE: Auto-deductions paused per operational directive.
   // Transaction deletions do not alter user balance.
 
-  transactions.splice(idx, 1);
-  setItem(KEYS.TRANSACTIONS, transactions);
+  if (!(await pushDeleteTransaction(id))) return false;
+
+  const latestTransactions = getTransactions().filter(transaction => transaction.id !== id);
+  setItem(KEYS.TRANSACTIONS, latestTransactions);
   try {
     const rawDeletedIds = localStorage.getItem('vestexa_deleted_transactions');
     const parsedDeletedIds = rawDeletedIds ? JSON.parse(rawDeletedIds) : [];
@@ -1364,7 +1387,6 @@ export function deleteTransaction(id: string): boolean {
   } catch (error) {
     console.warn('[storage] Failed to retain transaction deletion:', error);
   }
-  pushDeleteTransaction(id);
   broadcastTransactionUpdate(undefined, id);
   broadcastUserUpdate(deletedTxn.userId);
 
