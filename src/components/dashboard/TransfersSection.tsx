@@ -169,7 +169,7 @@ export const TransfersSection: React.FC<TransfersSectionProps> = ({
           title: 'Direct Transfer Received',
           message: `You received ${formatCurrency(numAmount)} from ${user.fullName}.`,
           type: 'success',
-        });
+        }, { origin: 'transaction' });
       }
     }
 
@@ -210,7 +210,7 @@ export const TransfersSection: React.FC<TransfersSectionProps> = ({
       title: 'Transfer Dispatched',
       message: `${formatCurrency(numAmount)} was successfully transferred to ${recipientName || cryptoCoin}.`,
       type: 'info',
-    });
+    }, { origin: 'transaction' });
 
     setCompletedTxn({
       ...txn,

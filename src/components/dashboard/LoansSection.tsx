@@ -65,7 +65,7 @@ export const LoansSection: React.FC<LoansSectionProps> = ({
       title: 'Loan Application Submitted',
       message: `Your credit application for ${formatCurrency(numAmount)} has been submitted for underwriting review.`,
       type: 'info',
-    });
+    }, { origin: 'system' });
 
     setSuccessMsg(`Application for ${formatCurrency(numAmount)} submitted successfully! Our credit desk will review within 24 hours.`);
     setIsApplyModalOpen(false);

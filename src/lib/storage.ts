@@ -193,6 +193,7 @@ export interface AppNotification {
   link?: string;
   transactionId?: string;
   eventType?: 'credit' | 'debit' | 'credit_lock' | 'pending' | 'successful' | 'failed';
+  origin?: 'manual' | 'demo' | 'transaction' | 'automated' | 'system';
   createdAt: string;
   updatedAt?: string;
 }
@@ -236,6 +237,13 @@ export interface AppSettings {
   returnCapital: boolean;
   withdrawalOption: 'auto' | 'manual';
   commissionFee: number;
+  automaticNotificationsEnabled: boolean;
+  notificationSettings: {
+    demo: boolean;
+    transaction: boolean;
+    automated: boolean;
+    system: boolean;
+  };
   modules: {
     investments: boolean;
     loans: boolean;
@@ -1594,8 +1602,41 @@ export function getNotifications(userId: string): AppNotification[] {
 
 export function createNotification(
   data: Omit<AppNotification, 'id' | 'createdAt' | 'updatedAt' | 'isRead'>,
-  options?: { id?: string }
+  options?: { id?: string; origin?: AppNotification['origin'] }
 ): AppNotification {
+  const origin = options?.origin || data.origin || 'system';
+  if (origin !== 'manual') {
+    const settings = getAppSettings();
+    if (!settings.automaticNotificationsEnabled) {
+      return {
+        ...data,
+        id: options?.id || generateId(),
+        origin,
+        isRead: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+    }
+    const categoryEnabled =
+      origin === 'demo'
+        ? settings.notificationSettings.demo
+        : origin === 'transaction'
+          ? settings.notificationSettings.transaction
+          : origin === 'automated'
+            ? settings.notificationSettings.automated
+            : settings.notificationSettings.system;
+    if (!categoryEnabled) {
+      return {
+        ...data,
+        id: options?.id || generateId(),
+        origin,
+        isRead: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+    }
+  }
+
   const list = getItem<AppNotification>(KEYS.NOTIFICATIONS);
   const existing = options?.id ? list.find(notification => notification.id === options.id) : undefined;
   if (existing) return existing;
@@ -1603,6 +1644,7 @@ export function createNotification(
   const now = new Date().toISOString();
   const item: AppNotification = {
     ...data,
+    origin,
     id: options?.id || generateId(),
     isRead: false,
     createdAt: now,
@@ -1682,7 +1724,7 @@ function createTransactionNotifications(transaction: Transaction): void {
         transactionId: transaction.id,
         eventType: event.eventType,
       },
-      { id: `transaction-${transaction.id}-${event.eventType}` }
+      { id: `transaction-${transaction.id}-${event.eventType}`, origin: 'transaction' }
     );
   }
 }
@@ -1759,6 +1801,29 @@ export function deleteNotification(id: string): boolean {
   });
   broadcastNotificationUpdate(undefined, id);
   return true;
+}
+
+export function deleteNotificationsByOrigin(origin: NonNullable<AppNotification['origin']>): number {
+  const list = getItem<AppNotification>(KEYS.NOTIFICATIONS);
+  const remaining = list.filter(notification => notification.origin !== origin);
+  const deleted = list.filter(notification => notification.origin === origin);
+  if (deleted.length === 0) return 0;
+
+  setItem(KEYS.NOTIFICATIONS, remaining);
+  const deletedIds = getItem<string>(KEYS.DELETED_NOTIFICATIONS);
+  const nextDeletedIds = [...deletedIds];
+  for (const notification of deleted) {
+    if (!nextDeletedIds.includes(notification.id)) nextDeletedIds.push(notification.id);
+  }
+  setItem(KEYS.DELETED_NOTIFICATIONS, nextDeletedIds);
+
+  deleted.forEach(notification => {
+    pushDeleteNotification(notification.id).catch(error => {
+      console.warn('[storage] Failed to synchronize notification deletion:', error);
+    });
+  });
+  broadcastNotificationUpdate();
+  return deleted.length;
 }
 
 // ─── Loans ───
@@ -1859,6 +1924,13 @@ const DEFAULT_APP_SETTINGS: AppSettings = {
   returnCapital: true,
   withdrawalOption: 'manual',
   commissionFee: 1.5,
+  automaticNotificationsEnabled: true,
+  notificationSettings: {
+    demo: true,
+    transaction: true,
+    automated: true,
+    system: true,
+  },
   modules: {
     investments: true,
     loans: true,
@@ -1878,7 +1950,19 @@ export function getAppSettings(): AppSettings {
       localStorage.setItem(KEYS.APP_SETTINGS, JSON.stringify(DEFAULT_APP_SETTINGS));
       return DEFAULT_APP_SETTINGS;
     }
-    return { ...DEFAULT_APP_SETTINGS, ...JSON.parse(raw) };
+    const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    return {
+      ...DEFAULT_APP_SETTINGS,
+      ...parsed,
+      notificationSettings: {
+        ...DEFAULT_APP_SETTINGS.notificationSettings,
+        ...(parsed.notificationSettings || {}),
+      },
+      modules: {
+        ...DEFAULT_APP_SETTINGS.modules,
+        ...(parsed.modules || {}),
+      },
+    };
   } catch {
     return DEFAULT_APP_SETTINGS;
   }
@@ -1889,6 +1973,10 @@ export function updateAppSettings(data: Partial<AppSettings>): AppSettings {
   const updated: AppSettings = {
     ...current,
     ...data,
+    notificationSettings: {
+      ...current.notificationSettings,
+      ...(data.notificationSettings || {}),
+    },
     modules: {
       ...current.modules,
       ...(data.modules || {}),

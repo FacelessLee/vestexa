@@ -64,7 +64,7 @@ export function processSignupBonus(userId: string): boolean {
     title: 'Welcome Bonus Credited!',
     message: `$${bonusAmount.toFixed(2)} welcome bonus has been added to your balance.`,
     type: 'success',
-  });
+  }, { origin: 'automated' });
 
   return true;
 }
@@ -130,7 +130,7 @@ export function processReferralCommission(
         title: `Tier ${level + 1} Referral Commission!`,
         message: `You earned $${commission.toFixed(2)} (${commissionLevels[level]}%) from an investment made by ${investor.fullName}.`,
         type: 'success',
-      });
+      }, { origin: 'automated' });
 
       creditedCount++;
       totalBonus += commission;

@@ -61,7 +61,7 @@ export const LoanManager: React.FC<LoanManagerProps> = ({ formatCurrency, users,
         title: `Credit Facility ${newStatus === 'approved' ? 'Approved & Disbursed' : 'Underwriting Decision'}`,
         message: `Your credit application for ${formatCurrency(updated.amount)} has been ${newStatus}.`,
         type: newStatus === 'approved' ? 'success' : 'warning',
-      });
+      }, { origin: 'system' });
 
       setMsg(`Loan ${id} marked as ${newStatus}`);
       loadLoans();

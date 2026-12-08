@@ -41,7 +41,7 @@ export const WithdrawalManager: React.FC<WithdrawalManagerProps> = ({
         title: `Withdrawal ${newStatus === 'approved' ? 'Approved' : newStatus === 'rejected' ? 'Rejected & Refunded' : 'Processed'}`,
         message: `Your withdrawal of ${formatCurrency(res.amount)} has been marked as ${newStatus}.`,
         type: newStatus === 'approved' || newStatus === 'processed' ? 'success' : 'danger',
-      });
+      }, { origin: 'system' });
 
       setMsg(`Withdrawal ${id} marked as ${newStatus}`);
       loadWithdrawals();

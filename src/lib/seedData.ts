@@ -341,13 +341,13 @@ function seedNotificationsIfEmpty(): void {
       title: 'Portfolio Optimization Complete',
       message: 'Your Balanced Growth Matrix plan generated $1,260 in automated yield this week.',
       type: 'success',
-    });
+    }, { origin: 'demo' });
     createNotification({
       userId: 'user-stonebridge',
       title: 'Security Verification Verified',
       message: 'Your Level 3 KYC documents were verified by compliance desk.',
       type: 'info',
-    });
+    }, { origin: 'demo' });
   }
 
   if (getNotifications('user-bill').length === 0) {
@@ -356,7 +356,7 @@ function seedNotificationsIfEmpty(): void {
       title: 'Corporate Dividend Credit',
       message: 'Incoming corporate yield of $11,250 has been settled to your treasury account.',
       type: 'success',
-    });
+    }, { origin: 'demo' });
   }
 }
 

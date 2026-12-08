@@ -38,7 +38,7 @@ export const KycManager: React.FC<KycManagerProps> = ({ users: assignedUsers, is
         ? 'Congratulations! Your Tier-3 KYC documents have been reviewed and fully verified.'
         : `Your KYC verification is currently marked as ${newStatus}.`,
       type: newStatus === 'verified' ? 'success' : 'warning',
-    });
+    }, { origin: 'system' });
 
     setMsg(`Updated ${user.fullName} KYC to ${newStatus}`);
     loadUsers();

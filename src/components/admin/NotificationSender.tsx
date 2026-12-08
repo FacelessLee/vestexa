@@ -44,7 +44,7 @@ export const NotificationSender: React.FC<NotificationSenderProps> = ({ users: a
       title: title.trim(),
       message: message.trim(),
       type,
-    });
+    }, { origin: 'manual' });
 
     setMsg(`Notification "${title}" dispatched successfully!`);
     setTitle('');

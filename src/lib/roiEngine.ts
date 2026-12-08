@@ -116,7 +116,7 @@ export function processRoiAccruals(options: { forceAccelerated?: boolean } = {})
         title: 'ROI Credited',
         message: `You earned $${cycleEarn.toFixed(2)} from your ${inv.planName || 'Investment'}!`,
         type: 'success',
-      });
+      }, { origin: 'automated' });
 
       processedCount++;
       totalEarnedAmount += cycleEarn;
@@ -154,7 +154,7 @@ export function processRoiAccruals(options: { forceAccelerated?: boolean } = {})
           title: 'Investment Matured',
           message: `Your ${inv.planName || 'Investment'} has reached maturity. $${inv.amount.toFixed(2)} principal returned to balance.`,
           type: 'info',
-        });
+        }, { origin: 'automated' });
       }
 
       expiredCount++;

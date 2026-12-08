@@ -3,6 +3,7 @@ import {
   AppSettings,
   getAppSettings,
   updateAppSettings,
+  deleteNotificationsByOrigin,
 } from '../../lib/storage';
 
 interface SettingsPanelProps {
@@ -42,6 +43,24 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ isDark = true }) =
         [moduleKey]: !settings.modules[moduleKey],
       },
     });
+  };
+
+  const handleNotificationToggle = (key: keyof AppSettings['notificationSettings']) => {
+    setSettings({
+      ...settings,
+      notificationSettings: {
+        ...settings.notificationSettings,
+        [key]: !settings.notificationSettings[key],
+      },
+    });
+  };
+
+  const handleClearDemoNotifications = () => {
+    const deletedCount = deleteNotificationsByOrigin('demo');
+    setMsg(deletedCount > 0
+      ? `${deletedCount} seeded demo notification${deletedCount === 1 ? '' : 's'} removed.`
+      : 'No seeded demo notifications were found.');
+    setTimeout(() => setMsg(''), 4000);
   };
 
   return (
@@ -146,6 +165,82 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ isDark = true }) =
               </select>
             </div>
           </div>
+        </div>
+
+        {/* Automatic Notification Controls */}
+        <div className={`p-6 rounded-card-xl border space-y-5 transition-all ${
+          isDark
+            ? 'border-gray-800/80 bg-[#141824]'
+            : 'border-[#FEE9E6] bg-white shadow-md'
+        }`}>
+          <h3 className={`text-lg font-display font-bold flex items-center gap-2 ${
+            isDark ? 'text-white' : 'text-[#0B0F14]'
+          }`}>
+            <span className="material-symbols-outlined text-vestexa-coral">notifications_active</span>
+            Automatic Notification Controls
+          </h3>
+          <p className={`text-xs ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
+            Control event-generated alerts. Direct notices sent from the Notifications console are always delivered.
+          </p>
+
+          <div className={`flex items-center justify-between p-4 rounded-card-lg border ${
+            isDark ? 'bg-[#0D1117] border-gray-800' : 'bg-[#FFF6F5] border-[#FEE9E6]'
+          }`}>
+            <div>
+              <p className={`text-sm font-bold ${isDark ? 'text-white' : 'text-gray-900'}`}>
+                Generate Automatic Notifications
+              </p>
+              <p className={`text-xs mt-0.5 ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
+                Master switch for all system-generated notification events
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              checked={settings.automaticNotificationsEnabled}
+              onChange={(e) => setSettings({ ...settings, automaticNotificationsEnabled: e.target.checked })}
+              className="w-5 h-5 rounded text-vestexa-coral focus:ring-vestexa-coral accent-[#F73B20] cursor-pointer"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {([
+              ['demo', 'Demo & Seed Notifications', 'Suppress preloaded demo activity, seeded payouts, and sample alerts'],
+              ['transaction', 'Transaction & Transfer Receipts', 'Suppress credits, debits, transfer receipts, and transaction statuses'],
+              ['automated', 'ROI & Automated Earnings', 'Suppress yield payouts, maturity returns, referral commissions, and bonuses'],
+              ['system', 'Platform Status Events', 'Suppress KYC, withdrawal, loan, and other system-action alerts'],
+            ] as const).map(([key, title, description]) => (
+              <div
+                key={key}
+                className={`flex items-center justify-between p-4 rounded-card-lg border ${
+                  isDark ? 'bg-[#0D1117] border-gray-800' : 'bg-[#FFF6F5] border-[#FEE9E6]'
+                }`}
+              >
+                <div className="pr-3">
+                  <p className={`text-sm font-bold ${isDark ? 'text-white' : 'text-gray-900'}`}>{title}</p>
+                  <p className={`text-xs mt-0.5 ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>{description}</p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings.automaticNotificationsEnabled && settings.notificationSettings[key]}
+                  disabled={!settings.automaticNotificationsEnabled}
+                  onChange={() => handleNotificationToggle(key)}
+                  className="w-5 h-5 rounded text-vestexa-coral focus:ring-vestexa-coral accent-[#F73B20] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                />
+              </div>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleClearDemoNotifications}
+            className={`px-4 py-2.5 rounded-full text-xs font-bold border transition-colors ${
+              isDark
+                ? 'border-gray-700 text-gray-300 hover:border-vestexa-coral hover:text-vestexa-coral'
+                : 'border-gray-200 text-gray-700 hover:border-vestexa-coral hover:text-vestexa-coral'
+            }`}
+          >
+            Clear Existing Demo Notifications
+          </button>
         </div>
 
         {/* Fees & Bonuses */}
