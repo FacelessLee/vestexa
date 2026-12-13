@@ -1,4 +1,5 @@
 import {
+  pushUpsertUser,
   pushBalanceUpdate,
   pushRestriction,
   pushLiftRestriction,
@@ -7,15 +8,24 @@ import {
   pushFullSync,
   pushAdmin,
   pushDeleteAdmin,
+  pushAdminAssignments,
   pushTransaction,
   pushUpdateTransaction,
   pushDeleteTransaction,
   pushNotification,
   pushDeleteNotification,
+  pushInvestmentPlan,
+  pushDeleteInvestmentPlan,
+  pushUserInvestment,
+  pushWithdrawal,
+  pushLoan,
+  pushBeneficiary,
+  pushDeleteBeneficiary,
+  pushAppSettings,
   fetchServerStorage,
   applyServerStorageToLocal,
 } from './syncEngine';
-import { fetchAdminByEmailFromSupabase } from './supabase';
+import { fetchAdminByEmailFromSupabase, fetchUserByEmailFromSupabase } from './supabase';
 
 export interface QuickTransferContact {
 
@@ -501,7 +511,7 @@ export function createUser(data: Omit<User, 'id' | 'createdAt'>): User {
   users.push(user);
   setItem(KEYS.USERS, users);
   broadcastUserUpdate(user.id);
-  pushFullSync({ users: getUsers() });
+  pushUpsertUser(user);
   return user;
 }
 
@@ -519,12 +529,10 @@ export function createUserWithId(data: Omit<User, 'createdAt'> & { id: string })
       ...users[existingIdx],
     };
     setItem(KEYS.USERS, users);
-    pushFullSync({ users: getUsers() });
     return users[existingIdx];
   } else {
     users.push(user);
     setItem(KEYS.USERS, users);
-    pushFullSync({ users: getUsers() });
     return user;
   }
 }
@@ -579,7 +587,7 @@ export function updateUserCardDetails(userId: string, cardLast4: string, cardExp
     }
 
     broadcastUserUpdate(userId);
-    pushFullSync({ users: getUsers() });
+    pushUserProfile(userId, { cardLast4, cardExp }, users[idx]);
   }
 }
 
@@ -617,7 +625,7 @@ export function updateUserFullCardDetails(
     }
 
     broadcastUserUpdate(userId);
-    pushFullSync({ users: getUsers() });
+    pushUserProfile(userId, { cardNumber, cardHolderName, cardLast4, cardExp }, users[idx]);
     return users[idx];
   }
   return null;
@@ -653,7 +661,7 @@ export function updateUserProfile(userId: string, profileData: Partial<User>): U
     broadcastUserUpdate(users[idx].id);
 
     // Push to server database to persist and sync across all browsers
-    pushUserProfile(users[idx].id, profileData);
+    pushUserProfile(users[idx].id, profileData, users[idx]);
 
     return users[idx];
   }
@@ -699,6 +707,29 @@ export function authenticateUser(identifier: string, password: string): User | n
     }
   }
   return null;
+}
+
+export async function authenticateUserAsync(identifier: string, password: string): Promise<User | null> {
+  const cleanId = identifier.trim().toLowerCase();
+  if (!cleanId) return null;
+
+  try {
+    const remoteUser = await fetchUserByEmailFromSupabase(cleanId);
+    if (remoteUser) {
+      const users = getUsers();
+      const idx = users.findIndex(u => u.id === remoteUser.id || (u.email && u.email.toLowerCase() === remoteUser.email.toLowerCase()));
+      if (idx !== -1) {
+        users[idx] = { ...users[idx], ...remoteUser };
+      } else {
+        users.push(remoteUser);
+      }
+      setItem(KEYS.USERS, users);
+    }
+  } catch (err) {
+    console.warn('[storage] Error refreshing user from Supabase during login:', err);
+  }
+
+  return authenticateUser(identifier, password);
 }
 
 export function verifyUserPin(userId: string, pin: string): { success: boolean; message: string } {
@@ -1151,7 +1182,7 @@ export function updateAdminAssignments(
     : a
   );
   setItem(KEYS.ADMINS, updated);
-  pushFullSync({ admins: updated });
+  pushAdminAssignments(updated);
   return { success: true };
 }
 
@@ -1474,6 +1505,7 @@ export function createInvestmentPlan(data: Omit<InvestmentPlan, 'id' | 'createdA
   };
   plans.push(plan);
   setItem(KEYS.INVESTMENT_PLANS, plans);
+  pushInvestmentPlan(plan);
   return plan;
 }
 
@@ -1483,6 +1515,7 @@ export function updateInvestmentPlan(id: string, data: Partial<InvestmentPlan>):
   if (idx === -1) return null;
   plans[idx] = { ...plans[idx], ...data };
   setItem(KEYS.INVESTMENT_PLANS, plans);
+  pushInvestmentPlan(plans[idx]);
   return plans[idx];
 }
 
@@ -1492,6 +1525,7 @@ export function deleteInvestmentPlan(id: string): boolean {
   if (idx === -1) return false;
   plans.splice(idx, 1);
   setItem(KEYS.INVESTMENT_PLANS, plans);
+  pushDeleteInvestmentPlan(id);
   return true;
 }
 
@@ -1520,6 +1554,7 @@ export function createUserInvestment(
   };
   list.push(item);
   setItem(KEYS.USER_INVESTMENTS, list);
+  pushUserInvestment(item);
 
   // NOTE: Auto-deductions paused per operational directive.
   // Investment position increases investedAmount without reducing liquid balance.
@@ -1540,6 +1575,7 @@ export function updateUserInvestment(id: string, data: Partial<UserInvestment>):
   if (idx === -1) return null;
   list[idx] = { ...list[idx], ...data };
   setItem(KEYS.USER_INVESTMENTS, list);
+  pushUserInvestment(list[idx]);
   return list[idx];
 }
 
@@ -1567,6 +1603,7 @@ export function createWithdrawal(
   };
   list.push(item);
   setItem(KEYS.WITHDRAWALS, list);
+  pushWithdrawal(item);
 
   // NOTE: Auto-deductions paused per operational directive.
   // Withdrawal requests are recorded without reducing the user's balance.
@@ -1588,6 +1625,7 @@ export function updateWithdrawalStatus(
 
   list[idx].status = status;
   setItem(KEYS.WITHDRAWALS, list);
+  pushWithdrawal(list[idx]);
   return list[idx];
 }
 
@@ -1843,6 +1881,7 @@ export function createLoan(data: Omit<LoanApplication, 'id' | 'createdAt'>): Loa
   };
   list.push(item);
   setItem(KEYS.LOANS, list);
+  pushLoan(item);
   return item;
 }
 
@@ -1867,6 +1906,7 @@ export function updateLoanStatus(
   }
 
   setItem(KEYS.LOANS, list);
+  pushLoan(list[idx]);
   return list[idx];
 }
 
@@ -1886,6 +1926,7 @@ export function createBeneficiary(data: Omit<Beneficiary, 'id' | 'createdAt'>): 
   };
   list.push(item);
   setItem(KEYS.BENEFICIARIES, list);
+  pushBeneficiary(item);
   return item;
 }
 
@@ -1895,6 +1936,7 @@ export function deleteBeneficiary(id: string): boolean {
   if (idx === -1) return false;
   list.splice(idx, 1);
   setItem(KEYS.BENEFICIARIES, list);
+  pushDeleteBeneficiary(id);
   return true;
 }
 
@@ -1904,6 +1946,7 @@ export function toggleBeneficiaryFavorite(id: string): boolean {
   if (idx === -1) return false;
   list[idx].isFavorite = !list[idx].isFavorite;
   setItem(KEYS.BENEFICIARIES, list);
+  pushBeneficiary(list[idx]);
   return true;
 }
 
@@ -1983,7 +2026,7 @@ export function updateAppSettings(data: Partial<AppSettings>): AppSettings {
     },
   };
   localStorage.setItem(KEYS.APP_SETTINGS, JSON.stringify(updated));
-  pushFullSync({ appSettings: updated });
+  pushAppSettings(updated);
   return updated;
 }
 

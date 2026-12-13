@@ -15,21 +15,24 @@ export const UserLogin: React.FC = () => {
   const navigate = useNavigate();
   const { loginUser } = useAuth();
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setLoading(true);
 
-    setTimeout(() => {
-      const user = loginUser(email.trim(), password);
+    try {
+      const user = await loginUser(email.trim(), password);
       if (user) {
         // faceless-fintech workflow: Proceed to 4-Digit Security PIN Verification
         navigate('/pin');
       } else {
         setError('Invalid email or password. Please verify your credentials.');
       }
+    } catch {
+      setError('Unable to sign in right now. Please try again.');
+    } finally {
       setLoading(false);
-    }, 600);
+    }
   };
 
   return (

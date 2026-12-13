@@ -6,6 +6,7 @@ import {
   getCurrentAdmin,
   setCurrentAdmin,
   authenticateUser,
+  authenticateUserAsync,
   authenticateAdmin,
   authenticateAdminAsync,
   getUserById,
@@ -16,7 +17,7 @@ import {
 interface AuthContextType {
   user: User | null;
   admin: Admin | null;
-  loginUser: (email: string, password: string) => User | null;
+  loginUser: (email: string, password: string) => Promise<User | null>;
   verifyPin: (pin: string) => { success: boolean; message: string };
   loginAdmin: (email: string, password: string) => Promise<Admin | null>;
   logoutUser: () => void;
@@ -84,8 +85,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [refreshUser]);
 
-  const loginUser = useCallback((email: string, password: string): User | null => {
-    const u = authenticateUser(email, password);
+  const loginUser = useCallback(async (email: string, password: string): Promise<User | null> => {
+    let u = await authenticateUserAsync(email, password);
+    if (!u) {
+      u = authenticateUser(email, password);
+    }
     if (u) {
       setCurrentUser(u);
       setUser(u);

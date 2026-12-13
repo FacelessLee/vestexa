@@ -7,13 +7,30 @@ import {
   fetchAdminsFromSupabase,
   fetchTransactionsFromSupabase,
   fetchNotificationsFromSupabase,
+  fetchInvestmentPlansFromSupabase,
+  fetchUserInvestmentsFromSupabase,
+  fetchWithdrawalsFromSupabase,
+  fetchLoansFromSupabase,
+  fetchBeneficiariesFromSupabase,
+  fetchAppSettingsFromSupabase,
+  fetchAdminAssignmentsFromSupabase,
+  upsertUserInSupabase,
   createAdminInSupabase,
   deleteAdminInSupabase,
+  upsertAdminAssignmentsInSupabase,
   createTransactionInSupabase,
   updateTransactionInSupabase,
   deleteTransactionInSupabase,
   upsertNotificationInSupabase,
   deleteNotificationInSupabase,
+  upsertInvestmentPlanInSupabase,
+  deleteInvestmentPlanInSupabase,
+  upsertUserInvestmentInSupabase,
+  upsertWithdrawalInSupabase,
+  upsertLoanInSupabase,
+  upsertBeneficiaryInSupabase,
+  deleteBeneficiaryInSupabase,
+  upsertAppSettingsInSupabase,
   updateUserBalanceInSupabase,
   updateTransferRestrictionInSupabase,
   restrictUsersInSupabase,
@@ -21,14 +38,63 @@ import {
   updateUserProfileInSupabase,
   initSupabaseRealtime,
 } from './supabase';
-import type { TransferRestriction } from './storage';
+import type {
+  TransferRestriction,
+  User,
+  InvestmentPlan,
+  UserInvestment,
+  WithdrawalRequest,
+  LoanApplication,
+  Beneficiary,
+  AppSettings,
+} from './storage';
 
 const API_BASE = '';
 
 let eventSource: EventSource | null = null;
 let isSyncing = false;
 let hasInitialized = false;
-const notificationDeletionSyncAt = new Map<string, number>();
+let pendingWriteCount = 0;
+let lastMutationAt = 0;
+const pendingUserWriteUntil = new Map<string, number>();
+
+const WRITE_LOCK_GRACE_MS = 2500;
+
+function beginWrite(userIds?: string[]): void {
+  pendingWriteCount++;
+  lastMutationAt = Date.now();
+  if (userIds) {
+    const until = Date.now() + WRITE_LOCK_GRACE_MS;
+    for (const id of userIds) {
+      pendingUserWriteUntil.set(id, until);
+    }
+  }
+}
+
+function endWrite(userIds?: string[]): void {
+  pendingWriteCount = Math.max(0, pendingWriteCount - 1);
+  lastMutationAt = Date.now();
+  if (userIds) {
+    const until = Date.now() + 1500;
+    for (const id of userIds) {
+      pendingUserWriteUntil.set(id, until);
+    }
+  }
+}
+
+function isUserWritePending(userId: string): boolean {
+  const until = pendingUserWriteUntil.get(userId);
+  if (!until) return false;
+  if (Date.now() > until) {
+    pendingUserWriteUntil.delete(userId);
+    return false;
+  }
+  return true;
+}
+
+function shouldSkipPollApply(): boolean {
+  return pendingWriteCount > 0 || (Date.now() - lastMutationAt < WRITE_LOCK_GRACE_MS);
+}
 
 function isAdminTransaction(transaction: any): boolean {
   return transaction?.source === 'admin' ||
@@ -75,110 +141,128 @@ function rememberTransactionDeletion(transactionId: string): void {
   }
 }
 
+// Preserve local-only User fields not present in Supabase users schema
+const LOCAL_ONLY_USER_FIELDS: (keyof User)[] = [
+  'lastName',
+  'middleName',
+  'secondaryCurrency',
+  'referredBy',
+  'referralLink',
+  'isBanned',
+  'banMessage',
+  'bannedAt',
+  'banExpiresAt',
+  'minTransferAmount',
+  'maxTransferAmount',
+  'transferCodes',
+  'notificationPreferences',
+  'twoFactorCode',
+  'twoFactorExpiresAt',
+];
+
+function mergeRemoteUserWithLocal(remoteUser: User, localUser?: User): User {
+  if (!localUser) return remoteUser;
+  const merged: any = { ...remoteUser };
+  for (const field of LOCAL_ONLY_USER_FIELDS) {
+    if (merged[field] === undefined && localUser[field] !== undefined) {
+      merged[field] = localUser[field];
+    }
+  }
+  return merged as User;
+}
+
 // ─── Direct API Calls ───
 
 export async function fetchServerStorage(): Promise<any | null> {
-  // 1. Prioritize Supabase Cloud Database
+  // 1. Supabase Cloud Database is authoritative when configured
   if (isSupabaseConfigured) {
     try {
-      const [supabaseUsers, supabaseAdmins, supabaseTransactions, supabaseNotifications, serverStorage] = await Promise.all([
+      const [
+        supabaseUsers,
+        supabaseAdmins,
+        adminAssignments,
+        supabaseTransactions,
+        supabaseNotifications,
+        supabasePlans,
+        supabaseUserInvestments,
+        supabaseWithdrawals,
+        supabaseLoans,
+        supabaseBeneficiaries,
+        supabaseAppSettings,
+      ] = await Promise.all([
         fetchUsersFromSupabase(),
         fetchAdminsFromSupabase(),
+        fetchAdminAssignmentsFromSupabase(),
         fetchTransactionsFromSupabase(),
         fetchNotificationsFromSupabase(),
-        fetch(`${API_BASE}/api/storage`, { headers: { Accept: 'application/json' } })
-          .then(async response => response.ok ? response.json() : null)
-          .catch(() => null),
+        fetchInvestmentPlansFromSupabase(),
+        fetchUserInvestmentsFromSupabase(),
+        fetchWithdrawalsFromSupabase(),
+        fetchLoansFromSupabase(),
+        fetchBeneficiariesFromSupabase(),
+        fetchAppSettingsFromSupabase(),
       ]);
+
       const result: Record<string, any> = {};
-      if (supabaseUsers && supabaseUsers.length > 0) {
+
+      if (supabaseUsers !== null) {
         result.users = supabaseUsers;
       }
-      if (supabaseAdmins && supabaseAdmins.length > 0) {
-        result.admins = supabaseAdmins;
+
+      if (supabaseAdmins !== null) {
+        result.admins = supabaseAdmins.map((a) => ({
+          ...a,
+          assignedUserIds:
+            adminAssignments && Array.isArray(adminAssignments[a.id])
+              ? adminAssignments[a.id]
+              : a.assignedUserIds || [],
+        }));
       }
-      // Supabase is authoritative for transactions; stale server/local copies must never resurrect rows.
-      result.transactions = (supabaseTransactions || []).filter(isAdminTransaction);
-      result.deletedTransactionIds = [];
-      const rawNotifications = localStorage.getItem('vestexa_notifications');
-      let localNotifications: any[] = [];
-      try {
-        if (rawNotifications) localNotifications = JSON.parse(rawNotifications);
-      } catch {
-        console.warn('[syncEngine] Local notification data is not valid JSON.');
+
+      if (supabaseTransactions !== null) {
+        const deletedTxnIds = new Set(getDeletedTransactionIds());
+        result.transactions = supabaseTransactions
+          .filter(isAdminTransaction)
+          .filter((t) => !deletedTxnIds.has(t.id));
       }
-      const deletedNotificationIds = new Set(getDeletedNotificationIds());
-      const serverDeletedNotificationIds = Array.isArray(serverStorage?.deletedNotificationIds)
-        ? serverStorage.deletedNotificationIds
-        : [];
-      serverDeletedNotificationIds.forEach((id: string) => {
-        rememberNotificationDeletion(id);
-        deletedNotificationIds.add(id);
-      });
-      result.deletedNotificationIds = Array.from(deletedNotificationIds);
-      const remoteNotifications = [
-        ...(supabaseNotifications || []),
-        ...(Array.isArray(serverStorage?.notifications) ? serverStorage.notifications : []),
-      ].filter(notification => !deletedNotificationIds.has(notification.id));
-      localNotifications = localNotifications.filter(notification => !deletedNotificationIds.has(notification.id));
-      const cloudNotificationMap = new Map<string, any>(
-        (supabaseNotifications || []).map(notification => [notification.id, notification])
-      );
-      const serverNotificationMap = new Map<string, any>(
-        (Array.isArray(serverStorage?.notifications) ? serverStorage.notifications : [])
-          .map((notification: any) => [notification.id, notification])
-      );
-      const remoteNotificationMap = new Map<string, any>();
-      const notificationTimestamp = (notification: any) => {
-        const time = new Date(notification.updatedAt || notification.createdAt || 0).getTime();
-        return Number.isNaN(time) ? 0 : time;
-      };
-      for (const notification of remoteNotifications) {
-        if (!notification?.id) continue;
-        const current = remoteNotificationMap.get(notification.id);
-        if (!current || notificationTimestamp(notification) >= notificationTimestamp(current)) {
-          remoteNotificationMap.set(notification.id, notification);
-        }
+
+      if (supabaseNotifications !== null) {
+        const deletedNotifIds = new Set(getDeletedNotificationIds());
+        result.notifications = supabaseNotifications.filter((n) => !deletedNotifIds.has(n.id));
       }
-      if (remoteNotificationMap.size > 0) {
-        result.notifications = Array.from(remoteNotificationMap.values());
-      } else {
-        result.notifications = localNotifications;
+
+      if (supabasePlans !== null && supabasePlans.length > 0) {
+        result.investmentPlans = supabasePlans;
       }
-      for (const notification of remoteNotificationMap.values()) {
-        const cloudNotification = cloudNotificationMap.get(notification.id);
-        const serverNotification = serverNotificationMap.get(notification.id);
-        if (!cloudNotification || notificationTimestamp(notification) > notificationTimestamp(cloudNotification)) {
-          upsertNotificationInSupabase(notification).catch(error => {
-            console.warn('[syncEngine] Failed to migrate retained notification to Supabase:', error);
-          });
-        }
-        if (serverStorage && (!serverNotification || notificationTimestamp(notification) > notificationTimestamp(serverNotification))) {
-          pushNotification(notification).catch(error => {
-            console.warn('[syncEngine] Failed to migrate retained notification to server storage:', error);
-          });
-        }
+
+      if (supabaseUserInvestments !== null) {
+        result.userInvestments = supabaseUserInvestments;
       }
-      const now = Date.now();
-      for (const notificationId of deletedNotificationIds) {
-        const lastSynced = notificationDeletionSyncAt.get(notificationId) || 0;
-        if (now - lastSynced >= 30000) {
-          notificationDeletionSyncAt.set(notificationId, now);
-          pushDeleteNotification(notificationId).catch(error => {
-            notificationDeletionSyncAt.delete(notificationId);
-            console.warn('[syncEngine] Failed to synchronize retained notification deletion:', error);
-          });
-        }
+
+      if (supabaseWithdrawals !== null) {
+        result.withdrawals = supabaseWithdrawals;
       }
-      if (Object.keys(result).length > 0) {
-        return result;
+
+      if (supabaseLoans !== null) {
+        result.loans = supabaseLoans;
       }
-    } catch {
-      // fallback
+
+      if (supabaseBeneficiaries !== null) {
+        result.beneficiaries = supabaseBeneficiaries;
+      }
+
+      if (supabaseAppSettings !== null) {
+        result.appSettings = supabaseAppSettings;
+      }
+
+      return Object.keys(result).length > 0 ? result : null;
+    } catch (err) {
+      console.warn('[syncEngine] Supabase fetchServerStorage error:', err);
+      return null;
     }
   }
 
-  // 2. Fallback to local server API
+  // 2. Fallback to local server API only when Supabase is not configured
   try {
     const res = await fetch(`${API_BASE}/api/storage`, {
       method: 'GET',
@@ -197,16 +281,31 @@ export async function fetchServerStorage(): Promise<any | null> {
   }
 }
 
-export async function pushBalanceUpdate(userId: string, balance: number): Promise<boolean> {
-  // Push to Supabase Cloud Database
-  if (isSupabaseConfigured) {
-    updateUserBalanceInSupabase(userId, balance).catch((err) => {
-      console.warn('[syncEngine] Supabase balance update error:', err);
-    });
-  }
-
-  // Also push to local server API
+export async function pushUpsertUser(user: User): Promise<boolean> {
+  beginWrite([user.id]);
   try {
+    if (isSupabaseConfigured) {
+      return await upsertUserInSupabase(user);
+    }
+    const res = await fetch(`${API_BASE}/api/storage/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ users: JSON.parse(localStorage.getItem('vestexa_users') || '[]') }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    endWrite([user.id]);
+  }
+}
+
+export async function pushBalanceUpdate(userId: string, balance: number): Promise<boolean> {
+  beginWrite([userId]);
+  try {
+    if (isSupabaseConfigured) {
+      return await updateUserBalanceInSupabase(userId, balance);
+    }
     const res = await fetch(`${API_BASE}/api/users/update-balance`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -215,6 +314,8 @@ export async function pushBalanceUpdate(userId: string, balance: number): Promis
     return res.ok;
   } catch {
     return false;
+  } finally {
+    endWrite([userId]);
   }
 }
 
@@ -224,15 +325,11 @@ export async function pushRestriction(
   reason: string,
   restrictedBy?: string
 ): Promise<boolean> {
-  // Push to Supabase Cloud Database
-  if (isSupabaseConfigured) {
-    restrictUsersInSupabase(userIds, header, reason, restrictedBy).catch((err) => {
-      console.warn('[syncEngine] Supabase restriction error:', err);
-    });
-  }
-
-  // Also push to local server API
+  beginWrite(userIds);
   try {
+    if (isSupabaseConfigured) {
+      return await restrictUsersInSupabase(userIds, header, reason, restrictedBy);
+    }
     const res = await fetch(`${API_BASE}/api/users/restrict`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -241,71 +338,65 @@ export async function pushRestriction(
     return res.ok;
   } catch {
     return false;
+  } finally {
+    endWrite(userIds);
   }
 }
 
 export async function pushLiftRestriction(userIds: string[] | string): Promise<boolean> {
   const list = Array.isArray(userIds) ? userIds : [userIds];
-  const supabaseSynced = isSupabaseConfigured
-    ? await liftUserRestrictionInSupabase(list)
-    : false;
-  let serverSynced = false;
+  beginWrite(list);
   try {
+    if (isSupabaseConfigured) {
+      return await liftUserRestrictionInSupabase(list);
+    }
     const res = await fetch(`${API_BASE}/api/users/lift-restriction`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ userIds: list }),
     });
-    serverSynced = res.ok;
-    if (!res.ok) {
-      console.warn('[syncEngine] Server lift restriction failed:', res.status);
-    }
+    return res.ok;
   } catch (error) {
-    console.warn('[syncEngine] Server lift restriction error:', error);
+    console.warn('[syncEngine] Lift restriction error:', error);
+    return false;
+  } finally {
+    endWrite(list);
   }
-  if (!supabaseSynced && !serverSynced) {
-    console.warn('[syncEngine] Restriction lift was not synchronized to Supabase or server storage.');
-  }
-  return supabaseSynced || serverSynced;
 }
 
 export async function pushTransferRestriction(
   userIds: string[],
   restriction: TransferRestriction | null
 ): Promise<boolean> {
-  const supabaseSynced = isSupabaseConfigured
-    ? await updateTransferRestrictionInSupabase(userIds, restriction)
-    : false;
-  let serverSynced = false;
+  beginWrite(userIds);
   try {
+    if (isSupabaseConfigured) {
+      return await updateTransferRestrictionInSupabase(userIds, restriction);
+    }
     const response = await fetch(`${API_BASE}/api/users/transfer-restriction`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ userIds, restriction }),
     });
-    serverSynced = response.ok;
-    if (!response.ok) {
-      console.warn('[syncEngine] Transfer restriction server sync failed:', response.status);
-    }
+    return response.ok;
   } catch (error) {
-    console.warn('[syncEngine] Transfer restriction server sync failed:', error);
+    console.warn('[syncEngine] Transfer restriction sync failed:', error);
+    return false;
+  } finally {
+    endWrite(userIds);
   }
-  if (!supabaseSynced && !serverSynced) {
-    console.warn('[syncEngine] Transfer restriction was not synchronized to Supabase or server storage.');
-  }
-  return supabaseSynced || serverSynced;
 }
 
-export async function pushUserProfile(userId: string, profileData: any): Promise<boolean> {
-  // Push to Supabase Cloud Database
-  if (isSupabaseConfigured) {
-    updateUserProfileInSupabase(userId, profileData).catch((err) => {
-      console.warn('[syncEngine] Supabase profile update error:', err);
-    });
-  }
-
-  // Also push to local server API
+export async function pushUserProfile(
+  userId: string,
+  profileData: any,
+  fallbackFullUser?: User
+): Promise<boolean> {
+  beginWrite([userId]);
   try {
+    if (isSupabaseConfigured) {
+      return await updateUserProfileInSupabase(userId, profileData, fallbackFullUser);
+    }
     const res = await fetch(`${API_BASE}/api/users/update-profile`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -314,10 +405,15 @@ export async function pushUserProfile(userId: string, profileData: any): Promise
     return res.ok;
   } catch {
     return false;
+  } finally {
+    endWrite([userId]);
   }
 }
 
 export async function pushFullSync(data: Record<string, any>): Promise<boolean> {
+  if (isSupabaseConfigured) {
+    return true;
+  }
   try {
     const res = await fetch(`${API_BASE}/api/storage/sync`, {
       method: 'POST',
@@ -331,51 +427,191 @@ export async function pushFullSync(data: Record<string, any>): Promise<boolean> 
 }
 
 export async function pushAdmin(admin: any): Promise<boolean> {
-  if (isSupabaseConfigured) {
-    createAdminInSupabase(admin).catch((err) => {
-      console.warn('[syncEngine] Supabase create admin error:', err);
-    });
+  beginWrite();
+  try {
+    if (isSupabaseConfigured) {
+      return await createAdminInSupabase(admin);
+    }
+    const raw = localStorage.getItem('vestexa_admins');
+    const admins = raw ? JSON.parse(raw) : [admin];
+    return await pushFullSync({ admins });
+  } finally {
+    endWrite();
   }
-
-  const raw = localStorage.getItem('vestexa_admins');
-  const admins = raw ? JSON.parse(raw) : [admin];
-  return pushFullSync({ admins });
 }
 
 export async function pushDeleteAdmin(adminId: string): Promise<boolean> {
-  if (isSupabaseConfigured) {
-    deleteAdminInSupabase(adminId).catch((err) => {
-      console.warn('[syncEngine] Supabase delete admin error:', err);
-    });
+  beginWrite();
+  try {
+    if (isSupabaseConfigured) {
+      return await deleteAdminInSupabase(adminId);
+    }
+    const raw = localStorage.getItem('vestexa_admins');
+    const admins = raw ? JSON.parse(raw).filter((a: any) => a.id !== adminId) : [];
+    return await pushFullSync({ admins });
+  } finally {
+    endWrite();
   }
+}
 
-  const raw = localStorage.getItem('vestexa_admins');
-  const admins = raw ? JSON.parse(raw).filter((a: any) => a.id !== adminId) : [];
-  return pushFullSync({ admins });
+export async function pushAdminAssignments(admins: any[]): Promise<boolean> {
+  beginWrite();
+  try {
+    if (isSupabaseConfigured) {
+      const assignments: Record<string, string[]> = {};
+      for (const a of admins) {
+        if (a?.id && Array.isArray(a.assignedUserIds)) {
+          assignments[a.id] = a.assignedUserIds;
+        }
+      }
+      return await upsertAdminAssignmentsInSupabase(assignments);
+    }
+    return await pushFullSync({ admins });
+  } finally {
+    endWrite();
+  }
+}
+
+export async function pushInvestmentPlan(plan: InvestmentPlan): Promise<boolean> {
+  beginWrite();
+  try {
+    if (isSupabaseConfigured) {
+      return await upsertInvestmentPlanInSupabase(plan);
+    }
+    const plans = JSON.parse(localStorage.getItem('vestexa_investment_plans') || '[]');
+    return await pushFullSync({ investmentPlans: plans });
+  } finally {
+    endWrite();
+  }
+}
+
+export async function pushDeleteInvestmentPlan(planId: string): Promise<boolean> {
+  beginWrite();
+  try {
+    if (isSupabaseConfigured) {
+      return await deleteInvestmentPlanInSupabase(planId);
+    }
+    const plans = JSON.parse(localStorage.getItem('vestexa_investment_plans') || '[]');
+    return await pushFullSync({ investmentPlans: plans });
+  } finally {
+    endWrite();
+  }
+}
+
+export async function pushUserInvestment(inv: UserInvestment): Promise<boolean> {
+  beginWrite();
+  try {
+    if (isSupabaseConfigured) {
+      return await upsertUserInvestmentInSupabase(inv);
+    }
+    const list = JSON.parse(localStorage.getItem('vestexa_user_investments') || '[]');
+    return await pushFullSync({ userInvestments: list });
+  } finally {
+    endWrite();
+  }
+}
+
+export async function pushWithdrawal(w: WithdrawalRequest): Promise<boolean> {
+  beginWrite();
+  try {
+    if (isSupabaseConfigured) {
+      return await upsertWithdrawalInSupabase(w);
+    }
+    const list = JSON.parse(localStorage.getItem('vestexa_withdrawals') || '[]');
+    return await pushFullSync({ withdrawals: list });
+  } finally {
+    endWrite();
+  }
+}
+
+export async function pushLoan(loan: LoanApplication): Promise<boolean> {
+  beginWrite();
+  try {
+    if (isSupabaseConfigured) {
+      return await upsertLoanInSupabase(loan);
+    }
+    const list = JSON.parse(localStorage.getItem('vestexa_loans') || '[]');
+    return await pushFullSync({ loans: list });
+  } finally {
+    endWrite();
+  }
+}
+
+export async function pushBeneficiary(b: Beneficiary): Promise<boolean> {
+  beginWrite();
+  try {
+    if (isSupabaseConfigured) {
+      return await upsertBeneficiaryInSupabase(b);
+    }
+    const list = JSON.parse(localStorage.getItem('vestexa_beneficiaries') || '[]');
+    return await pushFullSync({ beneficiaries: list });
+  } finally {
+    endWrite();
+  }
+}
+
+export async function pushDeleteBeneficiary(beneficiaryId: string): Promise<boolean> {
+  beginWrite();
+  try {
+    if (isSupabaseConfigured) {
+      return await deleteBeneficiaryInSupabase(beneficiaryId);
+    }
+    const list = JSON.parse(localStorage.getItem('vestexa_beneficiaries') || '[]');
+    return await pushFullSync({ beneficiaries: list });
+  } finally {
+    endWrite();
+  }
+}
+
+export async function pushAppSettings(settings: AppSettings): Promise<boolean> {
+  beginWrite();
+  try {
+    if (isSupabaseConfigured) {
+      return await upsertAppSettingsInSupabase(settings);
+    }
+    return await pushFullSync({ appSettings: settings });
+  } finally {
+    endWrite();
+  }
 }
 
 export async function pushTransaction(txn: any): Promise<boolean> {
   if (!isAdminTransaction(txn)) return true;
   if (getDeletedTransactionIds().includes(txn.id)) return false;
-  return isSupabaseConfigured
-    ? createTransactionInSupabase(txn)
-    : pushTransactionToServer(txn);
+  beginWrite();
+  try {
+    return isSupabaseConfigured
+      ? await createTransactionInSupabase(txn)
+      : await pushTransactionToServer(txn);
+  } finally {
+    endWrite();
+  }
 }
 
 export async function pushUpdateTransaction(txn: any): Promise<boolean> {
   if (!isAdminTransaction(txn)) return true;
   if (getDeletedTransactionIds().includes(txn.id)) return false;
-  return isSupabaseConfigured
-    ? updateTransactionInSupabase(txn)
-    : pushTransactionToServer(txn);
+  beginWrite();
+  try {
+    return isSupabaseConfigured
+      ? await updateTransactionInSupabase(txn)
+      : await pushTransactionToServer(txn);
+  } finally {
+    endWrite();
+  }
 }
 
 export async function pushDeleteTransaction(txnId: string): Promise<boolean> {
-  const synced = isSupabaseConfigured
-    ? await deleteTransactionInSupabase(txnId)
-    : await pushTransactionDeletionToServer(txnId);
-  if (synced) rememberTransactionDeletion(txnId);
-  return synced;
+  beginWrite();
+  try {
+    const synced = isSupabaseConfigured
+      ? await deleteTransactionInSupabase(txnId)
+      : await pushTransactionDeletionToServer(txnId);
+    if (synced) rememberTransactionDeletion(txnId);
+    return synced;
+  } finally {
+    endWrite();
+  }
 }
 
 async function pushTransactionToServer(transaction: any): Promise<boolean> {
@@ -410,54 +646,44 @@ async function pushTransactionDeletionToServer(transactionId: string): Promise<b
 
 export async function pushNotification(notification: any): Promise<boolean> {
   if (getDeletedNotificationIds().includes(notification.id)) return false;
-  const syncs: Promise<boolean>[] = [];
-  if (isSupabaseConfigured) {
-    syncs.push(upsertNotificationInSupabase(notification));
-  }
-  syncs.push((async () => {
-    try {
-      const res = await fetch(`${API_BASE}/api/notifications/upsert`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ notification }),
-      });
-      if (!res.ok) {
-        console.warn('[syncEngine] Server notification sync failed:', res.status);
-      }
-      return res.ok;
-    } catch (error) {
-      console.warn('[syncEngine] Server notification sync error:', error);
-      return false;
+  beginWrite();
+  try {
+    if (isSupabaseConfigured) {
+      return await upsertNotificationInSupabase(notification);
     }
-  })());
-  const results = await Promise.all(syncs);
-  return results.every(Boolean);
+    const res = await fetch(`${API_BASE}/api/notifications/upsert`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ notification }),
+    });
+    return res.ok;
+  } catch (error) {
+    console.warn('[syncEngine] Notification sync error:', error);
+    return false;
+  } finally {
+    endWrite();
+  }
 }
 
 export async function pushDeleteNotification(notificationId: string): Promise<boolean> {
   rememberNotificationDeletion(notificationId);
-  const syncs: Promise<boolean>[] = [];
-  if (isSupabaseConfigured) {
-    syncs.push(deleteNotificationInSupabase(notificationId));
-  }
-  syncs.push((async () => {
-    try {
-      const res = await fetch(`${API_BASE}/api/notifications/delete`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ notificationId }),
-      });
-      if (!res.ok) {
-        console.warn('[syncEngine] Server notification deletion failed:', res.status);
-      }
-      return res.ok;
-    } catch (error) {
-      console.warn('[syncEngine] Server notification deletion error:', error);
-      return false;
+  beginWrite();
+  try {
+    if (isSupabaseConfigured) {
+      return await deleteNotificationInSupabase(notificationId);
     }
-  })());
-  const results = await Promise.all(syncs);
-  return results.every(Boolean);
+    const res = await fetch(`${API_BASE}/api/notifications/delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ notificationId }),
+    });
+    return res.ok;
+  } catch (error) {
+    console.warn('[syncEngine] Notification deletion error:', error);
+    return false;
+  } finally {
+    endWrite();
+  }
 }
 
 // ─── Local Storage Reconciliation ───
@@ -467,16 +693,39 @@ export function applyServerStorageToLocal(serverData: any): void {
 
   try {
     if (Array.isArray(serverData.users)) {
-      localStorage.setItem('vestexa_users', JSON.stringify(serverData.users));
+      let localUsers: User[] = [];
+      try {
+        const rawLocal = localStorage.getItem('vestexa_users');
+        if (rawLocal) localUsers = JSON.parse(rawLocal);
+      } catch {
+        localUsers = [];
+      }
+      const localUserMap = new Map<string, User>(localUsers.map((u) => [u.id, u]));
+
+      const mergedUsers = serverData.users.map((remoteUser: User) => {
+        const localUser = localUserMap.get(remoteUser.id);
+        if (isUserWritePending(remoteUser.id) && localUser) {
+          return localUser;
+        }
+        return mergeRemoteUserWithLocal(remoteUser, localUser);
+      });
+
+      // Keep any locally created user whose write is still in flight
+      const remoteIds = new Set(serverData.users.map((u: User) => u.id));
+      for (const localUser of localUsers) {
+        if (!remoteIds.has(localUser.id) && isUserWritePending(localUser.id)) {
+          mergedUsers.push(localUser);
+        }
+      }
+
+      localStorage.setItem('vestexa_users', JSON.stringify(mergedUsers));
 
       // Synchronize active current user session if present
       const rawCurrent = localStorage.getItem('vestexa_current_user');
       if (rawCurrent) {
         const current = JSON.parse(rawCurrent);
         if (current && current.id) {
-          const fresh = serverData.users.find(
-            (u: any) => u.id === current.id
-          );
+          const fresh = mergedUsers.find((u: User) => u.id === current.id);
           if (fresh) {
             localStorage.setItem(
               'vestexa_current_user',
@@ -499,32 +748,31 @@ export function applyServerStorageToLocal(serverData: any): void {
         localAdmins = [];
       }
 
-      const adminMap = new Map<string, any>();
-      // Place server admins
-      for (const sa of serverData.admins) {
-        if (sa && sa.email) {
-          adminMap.set(sa.email.toLowerCase().trim(), sa);
-        }
-      }
-      // Preserve any local admins and their assignedUserIds
+      const localByEmail = new Map<string, any>();
       for (const la of localAdmins) {
         if (la && la.email) {
-          const key = la.email.toLowerCase().trim();
-          const existing = adminMap.get(key);
-          if (!existing) {
-            adminMap.set(key, la);
-          } else {
-            if (Array.isArray(la.assignedUserIds) && la.assignedUserIds.length > 0 && (!existing.assignedUserIds || existing.assignedUserIds.length === 0)) {
-              existing.assignedUserIds = la.assignedUserIds;
-            }
-          }
+          localByEmail.set(la.email.toLowerCase().trim(), la);
         }
       }
 
-      const merged = Array.from(adminMap.values());
-      localStorage.setItem('vestexa_admins', JSON.stringify(merged));
-      window.dispatchEvent(new CustomEvent('vestexa_admins_updated', { detail: { admins: merged } }));
+      const mergedAdmins = serverData.admins.map((sa: any) => {
+        const key = (sa.email || '').toLowerCase().trim();
+        const la = localByEmail.get(key);
+        if (
+          la &&
+          Array.isArray(la.assignedUserIds) &&
+          la.assignedUserIds.length > 0 &&
+          (!sa.assignedUserIds || sa.assignedUserIds.length === 0)
+        ) {
+          return { ...sa, assignedUserIds: la.assignedUserIds };
+        }
+        return sa;
+      });
+
+      localStorage.setItem('vestexa_admins', JSON.stringify(mergedAdmins));
+      window.dispatchEvent(new CustomEvent('vestexa_admins_updated', { detail: { admins: mergedAdmins } }));
     }
+
     if (Array.isArray(serverData.transactions)) {
       const merged = serverData.transactions.filter(isAdminTransaction).sort((a: any, b: any) => {
         const timeA = new Date(`${a.date}T${a.time || '00:00'}`).getTime();
@@ -537,6 +785,7 @@ export function applyServerStorageToLocal(serverData: any): void {
       localStorage.setItem('vestexa_transactions', JSON.stringify(merged));
       window.dispatchEvent(new CustomEvent('vestexa_transactions_updated', { detail: { transactions: merged } }));
     }
+
     if (Array.isArray(serverData.investmentPlans)) {
       localStorage.setItem('vestexa_investment_plans', JSON.stringify(serverData.investmentPlans));
     }
@@ -546,56 +795,16 @@ export function applyServerStorageToLocal(serverData: any): void {
     if (Array.isArray(serverData.withdrawals)) {
       localStorage.setItem('vestexa_withdrawals', JSON.stringify(serverData.withdrawals));
     }
-    if (Array.isArray(serverData.notifications)) {
-      if (Array.isArray(serverData.deletedNotificationIds)) {
-        serverData.deletedNotificationIds.forEach((id: string) => rememberNotificationDeletion(id));
-      }
-      const rawLocalNotifications = localStorage.getItem('vestexa_notifications');
-      let localNotifications: any[] = [];
-      try {
-        if (rawLocalNotifications) localNotifications = JSON.parse(rawLocalNotifications);
-      } catch {
-        console.warn('[syncEngine] Local notification data is not valid JSON.');
-      }
 
+    if (Array.isArray(serverData.notifications)) {
       const deletedNotificationIds = new Set(getDeletedNotificationIds());
-      const serverNotificationMap = new Map<string, any>();
-      for (const notification of serverData.notifications) {
-        if (notification?.id && !deletedNotificationIds.has(notification.id)) {
-          serverNotificationMap.set(notification.id, notification);
-        }
-      }
-      const mergedNotificationMap = new Map(serverNotificationMap);
-      const timestamp = (notification: any) => {
-        const value = new Date(notification.updatedAt || notification.createdAt || 0).getTime();
-        return Number.isNaN(value) ? 0 : value;
-      };
-      for (const notification of localNotifications) {
-        if (!notification?.id || deletedNotificationIds.has(notification.id)) continue;
-        const remote = serverNotificationMap.get(notification.id);
-        if (!remote || timestamp(notification) > timestamp(remote)) {
-          mergedNotificationMap.set(notification.id, notification);
-          pushNotification(notification).catch(error => {
-            console.warn('[syncEngine] Failed to synchronize retained notification:', error);
-          });
-        }
-      }
-      const mergedNotifications = Array.from(mergedNotificationMap.values())
-        .sort((a, b) => timestamp(b) - timestamp(a));
-      localStorage.setItem('vestexa_notifications', JSON.stringify(mergedNotifications));
-      window.dispatchEvent(new CustomEvent('vestexa_notifications_updated', { detail: { notifications: mergedNotifications } }));
-      const now = Date.now();
-      for (const notificationId of deletedNotificationIds) {
-        const lastSynced = notificationDeletionSyncAt.get(notificationId) || 0;
-        if (now - lastSynced >= 30000) {
-          notificationDeletionSyncAt.set(notificationId, now);
-          pushDeleteNotification(notificationId).catch(error => {
-            notificationDeletionSyncAt.delete(notificationId);
-            console.warn('[syncEngine] Failed to synchronize retained notification deletion:', error);
-          });
-        }
-      }
+      const filtered = serverData.notifications.filter(
+        (n: any) => n?.id && !deletedNotificationIds.has(n.id)
+      );
+      localStorage.setItem('vestexa_notifications', JSON.stringify(filtered));
+      window.dispatchEvent(new CustomEvent('vestexa_notifications_updated', { detail: { notifications: filtered } }));
     }
+
     if (Array.isArray(serverData.loans)) {
       localStorage.setItem('vestexa_loans', JSON.stringify(serverData.loans));
     }
@@ -606,10 +815,8 @@ export function applyServerStorageToLocal(serverData: any): void {
       localStorage.setItem('vestexa_app_settings', JSON.stringify(serverData.appSettings));
     }
 
-    // Mark seeded so client doesn't overwrite with default seed
     localStorage.setItem('vestexa_seeded_v3', 'true');
 
-    // Notify all client components
     window.dispatchEvent(new CustomEvent('vestexa_user_updated', { detail: { source: 'server_sync' } }));
     window.dispatchEvent(new CustomEvent('storage'));
   } catch (e) {
@@ -617,14 +824,14 @@ export function applyServerStorageToLocal(serverData: any): void {
   }
 }
 
-// ─── Real-Time Push Stream (Supabase WebSockets + Server SSE) ───
+// ─── Real-Time Push Stream (Supabase WebSockets + Local Server SSE Fallback) ───
 
 export function initRealtimeSync(): void {
   if (typeof window === 'undefined') return;
 
   // 1. Pull initial master state from Supabase or server immediately
   fetchServerStorage().then((data) => {
-    if (data) {
+    if (data && !shouldSkipPollApply()) {
       applyServerStorageToLocal(data);
     }
   });
@@ -637,36 +844,36 @@ export function initRealtimeSync(): void {
     try {
       initSupabaseRealtime(
         (updatedUser) => {
+          if (isUserWritePending(updatedUser.id)) return;
           const rawUsers = localStorage.getItem('vestexa_users');
-          if (rawUsers) {
-            const users = JSON.parse(rawUsers);
-            const idx = users.findIndex(
-              (u: any) => u.id === updatedUser.id
-            );
-            if (idx !== -1) {
-              users[idx] = { ...users[idx], ...updatedUser };
-            } else {
-              users.push(updatedUser);
-            }
-            localStorage.setItem('vestexa_users', JSON.stringify(users));
+          const users: User[] = rawUsers ? JSON.parse(rawUsers) : [];
+          const idx = users.findIndex((u) => u.id === updatedUser.id);
+          const mergedUser = idx !== -1
+            ? mergeRemoteUserWithLocal(updatedUser, users[idx])
+            : updatedUser;
 
-            // Synchronize active session if current user
-            const rawCurrent = localStorage.getItem('vestexa_current_user');
-            if (rawCurrent) {
-              const current = JSON.parse(rawCurrent);
-              if (current.id === updatedUser.id) {
-                localStorage.setItem(
-                  'vestexa_current_user',
-                  JSON.stringify({
-                    ...updatedUser,
-                    pinstatus: current.pinstatus !== undefined ? current.pinstatus : updatedUser.pinstatus,
-                  })
-                );
-              }
+          if (idx !== -1) {
+            users[idx] = mergedUser;
+          } else {
+            users.push(mergedUser);
+          }
+          localStorage.setItem('vestexa_users', JSON.stringify(users));
+
+          const rawCurrent = localStorage.getItem('vestexa_current_user');
+          if (rawCurrent) {
+            const current = JSON.parse(rawCurrent);
+            if (current.id === mergedUser.id) {
+              localStorage.setItem(
+                'vestexa_current_user',
+                JSON.stringify({
+                  ...mergedUser,
+                  pinstatus: current.pinstatus !== undefined ? current.pinstatus : mergedUser.pinstatus,
+                })
+              );
             }
           }
           window.dispatchEvent(
-            new CustomEvent('vestexa_user_updated', { detail: { userId: updatedUser.id, user: updatedUser } })
+            new CustomEvent('vestexa_user_updated', { detail: { userId: mergedUser.id, user: mergedUser } })
           );
           window.dispatchEvent(new CustomEvent('storage'));
         },
@@ -712,7 +919,6 @@ export function initRealtimeSync(): void {
               txns.unshift(updatedTxn);
             }
           }
-          // Sort chronologically
           txns.sort((a: any, b: any) => {
             const timeA = new Date(`${a.date}T${a.time || '00:00'}`).getTime();
             const timeB = new Date(`${b.date}T${b.time || '00:00'}`).getTime();
@@ -758,176 +964,52 @@ export function initRealtimeSync(): void {
     } catch (e) {
       console.warn('[syncEngine] Error setting up Supabase Realtime:', e);
     }
-  }
-
-  // 3. Fallback EventSource for local Vite dev server SSE
-  const connectSSE = () => {
-    if (typeof EventSource === 'undefined') return;
-
-    try {
-      if (eventSource) {
-        eventSource.close();
-      }
-
-      eventSource = new EventSource('/api/storage/events');
-
-      eventSource.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          if (data.type === 'connected') return;
-
-          if (data.type === 'balance_updated') {
-            const rawUsers = localStorage.getItem('vestexa_users');
-            if (rawUsers) {
-              const users = JSON.parse(rawUsers);
-              const idx = users.findIndex(
-                (u: any) => u.id === data.userId
-              );
-              if (idx !== -1) {
-                users[idx].balance = data.balance;
-                localStorage.setItem('vestexa_users', JSON.stringify(users));
-
-                const rawCurrent = localStorage.getItem('vestexa_current_user');
-                if (rawCurrent) {
-                  const current = JSON.parse(rawCurrent);
-                  if (current.id === users[idx].id) {
-                    current.balance = data.balance;
-                    localStorage.setItem('vestexa_current_user', JSON.stringify(current));
-                  }
-                }
-              }
-            }
-            window.dispatchEvent(new CustomEvent('vestexa_user_updated', { detail: { userId: data.userId } }));
-            window.dispatchEvent(new CustomEvent('storage'));
-          } else if (data.type === 'restriction_updated') {
-            const rawUsers = localStorage.getItem('vestexa_users');
-            if (rawUsers) {
-              const users = JSON.parse(rawUsers);
-              const idSet = new Set(data.userIds);
-              const updatedUsers = users.map((u: any) => {
-                const isTarget = idSet.has(u.id);
-                if (isTarget) {
-                  if (data.isRestricted) {
-                    return {
-                      ...u,
-                      isRestricted: true,
-                      restrictionHeader: data.header || u.restrictionHeader,
-                      restrictionReason: data.reason || u.restrictionReason,
-                      restrictedAt: data.restrictedAt || new Date().toISOString(),
-                      restrictedBy: data.restrictedBy || 'Compliance Admin',
-                      restrictionRef: u.restrictionRef || `VX-RST-${Math.floor(10000 + Math.random() * 90000)}`,
-                    };
-                  } else {
-                    return {
-                      ...u,
-                      isRestricted: false,
-                      restrictionHeader: undefined,
-                      restrictionReason: undefined,
-                      restrictedAt: undefined,
-                      restrictedBy: undefined,
-                      restrictionRef: undefined,
-                      transferRestriction: undefined,
-                    };
-                  }
-                }
-                return u;
-              });
-              localStorage.setItem('vestexa_users', JSON.stringify(updatedUsers));
-
-              const rawCurrent = localStorage.getItem('vestexa_current_user');
-              if (rawCurrent) {
-                const current = JSON.parse(rawCurrent);
-                const matching = updatedUsers.find(
-                  (u: any) => u.id === current.id
-                );
-                if (matching) {
-                  localStorage.setItem(
-                    'vestexa_current_user',
-                    JSON.stringify({
-                      ...matching,
-                      pinstatus: current.pinstatus !== undefined ? current.pinstatus : matching.pinstatus,
-                    })
-                  );
-                }
-              }
-            }
-            window.dispatchEvent(new CustomEvent('vestexa_user_updated', { detail: { userIds: data.userIds } }));
-            window.dispatchEvent(new CustomEvent('storage'));
-          } else if (data.type === 'transfer_restriction_updated') {
-            const rawUsers = localStorage.getItem('vestexa_users');
-            if (rawUsers) {
-              const idSet = new Set(data.userIds);
-              const users = JSON.parse(rawUsers).map((storedUser: any) =>
-                idSet.has(storedUser.id)
-                  ? { ...storedUser, transferRestriction: data.restriction || undefined }
-                  : storedUser
-              );
-              localStorage.setItem('vestexa_users', JSON.stringify(users));
-
-              const rawCurrent = localStorage.getItem('vestexa_current_user');
-              if (rawCurrent) {
-                const current = JSON.parse(rawCurrent);
-                const updatedCurrent = users.find((storedUser: any) => storedUser.id === current.id);
-                if (updatedCurrent) {
-                  localStorage.setItem('vestexa_current_user', JSON.stringify({
-                    ...current,
-                    transferRestriction: updatedCurrent.transferRestriction,
-                  }));
-                }
-              }
-            }
-            window.dispatchEvent(new CustomEvent('vestexa_user_updated', { detail: { userIds: data.userIds } }));
-            window.dispatchEvent(new CustomEvent('storage'));
-          } else if (data.type === 'user_updated' || data.type === 'storage_synced' || data.type === 'notification_updated' || data.type === 'transaction_updated') {
-            fetchServerStorage().then((latest) => {
-              if (latest) applyServerStorageToLocal(latest);
-            });
-          } else if (data.type === 'transaction_deleted') {
-            rememberTransactionDeletion(data.transactionId);
-            const rawTransactions = localStorage.getItem('vestexa_transactions');
-            const transactions = rawTransactions ? JSON.parse(rawTransactions) : [];
-            const updatedTransactions = transactions.filter((transaction: any) => transaction.id !== data.transactionId);
-            localStorage.setItem('vestexa_transactions', JSON.stringify(updatedTransactions));
-            window.dispatchEvent(new CustomEvent('vestexa_transactions_updated', {
-              detail: { deletedId: data.transactionId, transactions: updatedTransactions },
-            }));
-          } else if (data.type === 'notification_deleted') {
-            rememberNotificationDeletion(data.notificationId);
-            const rawNotifications = localStorage.getItem('vestexa_notifications');
-            const notifications = rawNotifications ? JSON.parse(rawNotifications) : [];
-            const updatedNotifications = notifications.filter((notification: any) => notification.id !== data.notificationId);
-            localStorage.setItem('vestexa_notifications', JSON.stringify(updatedNotifications));
-            window.dispatchEvent(new CustomEvent('vestexa_notifications_updated', {
-              detail: { deletedId: data.notificationId, notifications: updatedNotifications },
-            }));
-          }
-        } catch {
-          // ignore
-        }
-      };
-
-      eventSource.onerror = () => {
+  } else {
+    // 3. Fallback EventSource for local Vite dev server SSE ONLY when Supabase is not configured
+    const connectSSE = () => {
+      if (typeof EventSource === 'undefined') return;
+      try {
         if (eventSource) {
           eventSource.close();
-          eventSource = null;
         }
-        setTimeout(connectSSE, 4000);
-      };
-    } catch {
-      // EventSource fallback
-    }
-  };
+        eventSource = new EventSource('/api/storage/events');
+        eventSource.onmessage = (event) => {
+          try {
+            const data = JSON.parse(event.data);
+            if (data.type === 'connected') return;
+            if (data.type === 'user_updated' || data.type === 'storage_synced' || data.type === 'notification_updated' || data.type === 'transaction_updated' || data.type === 'balance_updated' || data.type === 'restriction_updated' || data.type === 'transfer_restriction_updated') {
+              fetchServerStorage().then((latest) => {
+                if (latest && !shouldSkipPollApply()) applyServerStorageToLocal(latest);
+              });
+            }
+          } catch {
+            // ignore
+          }
+        };
+        eventSource.onerror = () => {
+          if (eventSource) {
+            eventSource.close();
+            eventSource = null;
+          }
+          setTimeout(connectSSE, 4000);
+        };
+      } catch {
+        // ignore
+      }
+    };
+    connectSSE();
+  }
 
-  connectSSE();
-
-  // 4. Background polling fallback (every 5s)
+  // 4. Background polling fallback (every 5s), skipping while writes are in flight
   setInterval(() => {
-    if (document.visibilityState === 'visible' && !isSyncing) {
+    if (document.visibilityState === 'visible' && !isSyncing && !shouldSkipPollApply()) {
       isSyncing = true;
       fetchServerStorage()
         .then((latest) => {
           isSyncing = false;
-          if (latest) applyServerStorageToLocal(latest);
+          if (latest && !shouldSkipPollApply()) {
+            applyServerStorageToLocal(latest);
+          }
         })
         .catch(() => {
           isSyncing = false;

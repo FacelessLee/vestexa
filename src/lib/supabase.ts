@@ -1,5 +1,18 @@
 import { createClient } from '@supabase/supabase-js';
-import type { User, Transaction, TransactionSource, InvestmentPlan, Admin, AppNotification, TransferRestriction } from './storage';
+import type {
+  User,
+  Transaction,
+  TransactionSource,
+  InvestmentPlan,
+  UserInvestment,
+  WithdrawalRequest,
+  LoanApplication,
+  Beneficiary,
+  AppSettings,
+  Admin,
+  AppNotification,
+  TransferRestriction,
+} from './storage';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || 'https://qcdfolwdhwmsifxpyfdu.supabase.co';
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFjZGZvbHdkaHdtc2lmeHB5ZmR1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODk2NDgxNjUsImV4cCI6MjEwNTIyNDE2NX0.d2UGBH9aix7MeiZK8NP1plE7sVXzjVZYfqLf2zvPJvo';
@@ -237,6 +250,43 @@ export async function fetchUsersFromSupabase(): Promise<User[] | null> {
   }
 }
 
+export async function fetchUserByEmailFromSupabase(identifier: string): Promise<User | null> {
+  if (!isSupabaseConfigured || !identifier) return null;
+  try {
+    const clean = identifier.trim().toLowerCase();
+    const { data, error } = await supabase
+      .from('users')
+      .select('*')
+      .or(`email.ilike.${clean},username.ilike.${clean},account_number.ilike.${clean}`)
+      .limit(1);
+    if (error || !data || data.length === 0) {
+      return null;
+    }
+    return mapDbUserToUser(data[0]);
+  } catch (err) {
+    console.warn('[supabase] Error querying user by identifier:', err);
+    return null;
+  }
+}
+
+export async function upsertUserInSupabase(user: User): Promise<boolean> {
+  if (!isSupabaseConfigured) return false;
+  try {
+    const mapped = mapUserToDbUser(user);
+    const { error } = await supabase
+      .from('users')
+      .upsert(mapped, { onConflict: 'id' });
+    if (error) {
+      console.warn('[supabase] Failed to upsert user in Supabase:', error.message);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('[supabase] Exception in upsertUserInSupabase:', err);
+    return false;
+  }
+}
+
 export async function fetchAdminsFromSupabase(): Promise<Admin[] | null> {
   if (!isSupabaseConfigured) return null;
   try {
@@ -405,16 +455,32 @@ export async function updateTransferRestrictionInSupabase(
   }
 }
 
-export async function updateUserProfileInSupabase(userId: string, profileData: Partial<User>): Promise<boolean> {
+export async function updateUserProfileInSupabase(
+  userId: string,
+  profileData: Partial<User>,
+  fallbackFullUser?: User
+): Promise<boolean> {
   if (!isSupabaseConfigured) return false;
   try {
     const mapped = mapUserToDbUser(profileData);
-    const { error } = await supabase
+    delete mapped.id;
+    if (Object.keys(mapped).length === 0) {
+      return true;
+    }
+    const { data, error } = await supabase
       .from('users')
       .update(mapped)
-      .eq('id', userId);
+      .eq('id', userId)
+      .select('id');
     if (error) {
       console.warn('[supabase] Failed to update user profile:', error.message);
+      return false;
+    }
+    if (!data || data.length === 0) {
+      if (fallbackFullUser) {
+        return upsertUserInSupabase(fallbackFullUser);
+      }
+      console.warn('[supabase] User profile update matched no row:', userId);
       return false;
     }
     return true;
@@ -570,6 +636,432 @@ export async function deleteNotificationInSupabase(notificationId: string): Prom
     return true;
   } catch (err) {
     console.warn('[supabase] Exception while deleting notification:', err);
+    return false;
+  }
+}
+
+// ─── Investment Plans Database Operations ───
+
+export function mapDbInvestmentPlanToPlan(row: any): InvestmentPlan {
+  return {
+    id: row.id,
+    name: row.name || '',
+    minAmount: typeof row.min_amount === 'number' ? row.min_amount : parseFloat(row.min_amount || '0'),
+    maxAmount: typeof row.max_amount === 'number' ? row.max_amount : parseFloat(row.max_amount || '0'),
+    roiPercentage: typeof row.roi_percentage === 'number' ? row.roi_percentage : parseFloat(row.roi_percentage || '0'),
+    roiInterval: (row.roi_interval || 'daily') as InvestmentPlan['roiInterval'],
+    durationDays: typeof row.duration_days === 'number' ? row.duration_days : parseInt(row.duration_days || '30', 10),
+    type: (row.type || 'main') as InvestmentPlan['type'],
+    isActive: row.is_active !== undefined ? Boolean(row.is_active) : true,
+    returnCapital: row.return_capital !== undefined ? Boolean(row.return_capital) : true,
+    createdAt: row.created_at || new Date().toISOString(),
+  };
+}
+
+export function mapInvestmentPlanToDbPlan(plan: Partial<InvestmentPlan>): Record<string, any> {
+  const mapped: Record<string, any> = {};
+  if (plan.id !== undefined) mapped.id = plan.id;
+  if (plan.name !== undefined) mapped.name = plan.name;
+  if (plan.minAmount !== undefined) mapped.min_amount = plan.minAmount;
+  if (plan.maxAmount !== undefined) mapped.max_amount = plan.maxAmount;
+  if (plan.roiPercentage !== undefined) mapped.roi_percentage = plan.roiPercentage;
+  if (plan.roiInterval !== undefined) mapped.roi_interval = plan.roiInterval;
+  if (plan.durationDays !== undefined) mapped.duration_days = plan.durationDays;
+  if (plan.type !== undefined) mapped.type = plan.type;
+  if (plan.isActive !== undefined) mapped.is_active = plan.isActive;
+  if (plan.returnCapital !== undefined) mapped.return_capital = plan.returnCapital;
+  if (plan.createdAt !== undefined) mapped.created_at = plan.createdAt;
+  return mapped;
+}
+
+export async function fetchInvestmentPlansFromSupabase(): Promise<InvestmentPlan[] | null> {
+  if (!isSupabaseConfigured) return null;
+  try {
+    const { data, error } = await supabase
+      .from('investment_plans')
+      .select('*')
+      .order('created_at', { ascending: true });
+    if (error || !data) return null;
+    return data.map(mapDbInvestmentPlanToPlan);
+  } catch (err) {
+    console.warn('[supabase] Exception in fetchInvestmentPlansFromSupabase:', err);
+    return null;
+  }
+}
+
+export async function upsertInvestmentPlanInSupabase(plan: InvestmentPlan): Promise<boolean> {
+  if (!isSupabaseConfigured) return false;
+  try {
+    const { error } = await supabase
+      .from('investment_plans')
+      .upsert(mapInvestmentPlanToDbPlan(plan), { onConflict: 'id' });
+    if (error) {
+      console.warn('[supabase] Failed to upsert investment plan:', error.message);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('[supabase] Exception in upsertInvestmentPlanInSupabase:', err);
+    return false;
+  }
+}
+
+export async function deleteInvestmentPlanInSupabase(planId: string): Promise<boolean> {
+  if (!isSupabaseConfigured) return false;
+  try {
+    const { error } = await supabase
+      .from('investment_plans')
+      .delete()
+      .eq('id', planId);
+    if (error) {
+      console.warn('[supabase] Failed to delete investment plan:', error.message);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('[supabase] Exception in deleteInvestmentPlanInSupabase:', err);
+    return false;
+  }
+}
+
+// ─── User Investments Database Operations ───
+
+export function mapDbUserInvestmentToUserInvestment(row: any): UserInvestment {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    planId: row.plan_id || '',
+    planName: row.plan_name || undefined,
+    amount: typeof row.amount === 'number' ? row.amount : parseFloat(row.amount || '0'),
+    roiPercentage: typeof row.roi_percentage === 'number' ? row.roi_percentage : parseFloat(row.roi_percentage || '0'),
+    roiInterval: row.roi_interval || 'daily',
+    status: (row.status || 'active') as UserInvestment['status'],
+    activatedAt: row.activated_at || undefined,
+    expiresAt: row.expires_at || undefined,
+    lastRoiAt: row.last_roi_at || undefined,
+    totalEarned: typeof row.total_earned === 'number' ? row.total_earned : parseFloat(row.total_earned || '0'),
+    createdAt: row.created_at || new Date().toISOString(),
+  };
+}
+
+export function mapUserInvestmentToDbUserInvestment(inv: Partial<UserInvestment>): Record<string, any> {
+  const mapped: Record<string, any> = {};
+  if (inv.id !== undefined) mapped.id = inv.id;
+  if (inv.userId !== undefined) mapped.user_id = inv.userId;
+  if (inv.planId !== undefined) mapped.plan_id = inv.planId;
+  if (inv.planName !== undefined) mapped.plan_name = inv.planName;
+  if (inv.amount !== undefined) mapped.amount = inv.amount;
+  if (inv.roiPercentage !== undefined) mapped.roi_percentage = inv.roiPercentage;
+  if (inv.roiInterval !== undefined) mapped.roi_interval = inv.roiInterval;
+  if (inv.status !== undefined) mapped.status = inv.status;
+  if (inv.activatedAt !== undefined) mapped.activated_at = inv.activatedAt;
+  if (inv.expiresAt !== undefined) mapped.expires_at = inv.expiresAt;
+  if (inv.lastRoiAt !== undefined) mapped.last_roi_at = inv.lastRoiAt;
+  if (inv.totalEarned !== undefined) mapped.total_earned = inv.totalEarned;
+  if (inv.createdAt !== undefined) mapped.created_at = inv.createdAt;
+  return mapped;
+}
+
+export async function fetchUserInvestmentsFromSupabase(): Promise<UserInvestment[] | null> {
+  if (!isSupabaseConfigured) return null;
+  try {
+    const { data, error } = await supabase
+      .from('user_investments')
+      .select('*')
+      .order('created_at', { ascending: false });
+    if (error || !data) return null;
+    return data.map(mapDbUserInvestmentToUserInvestment);
+  } catch (err) {
+    console.warn('[supabase] Exception in fetchUserInvestmentsFromSupabase:', err);
+    return null;
+  }
+}
+
+export async function upsertUserInvestmentInSupabase(inv: UserInvestment): Promise<boolean> {
+  if (!isSupabaseConfigured) return false;
+  try {
+    const { error } = await supabase
+      .from('user_investments')
+      .upsert(mapUserInvestmentToDbUserInvestment(inv), { onConflict: 'id' });
+    if (error) {
+      console.warn('[supabase] Failed to upsert user investment:', error.message);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('[supabase] Exception in upsertUserInvestmentInSupabase:', err);
+    return false;
+  }
+}
+
+// ─── Withdrawals Database Operations ───
+
+export function mapDbWithdrawalToWithdrawal(row: any): WithdrawalRequest {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    amount: typeof row.amount === 'number' ? row.amount : parseFloat(row.amount || '0'),
+    method: row.method || '',
+    status: (row.status || 'pending') as WithdrawalRequest['status'],
+    details: row.details || undefined,
+    txnId: row.txn_id || '',
+    createdAt: row.created_at || new Date().toISOString(),
+  };
+}
+
+export function mapWithdrawalToDbWithdrawal(w: Partial<WithdrawalRequest>): Record<string, any> {
+  const mapped: Record<string, any> = {};
+  if (w.id !== undefined) mapped.id = w.id;
+  if (w.userId !== undefined) mapped.user_id = w.userId;
+  if (w.amount !== undefined) mapped.amount = w.amount;
+  if (w.method !== undefined) mapped.method = w.method;
+  if (w.status !== undefined) mapped.status = w.status;
+  if (w.details !== undefined) mapped.details = w.details;
+  if (w.txnId !== undefined) mapped.txn_id = w.txnId;
+  if (w.createdAt !== undefined) mapped.created_at = w.createdAt;
+  return mapped;
+}
+
+export async function fetchWithdrawalsFromSupabase(): Promise<WithdrawalRequest[] | null> {
+  if (!isSupabaseConfigured) return null;
+  try {
+    const { data, error } = await supabase
+      .from('withdrawals')
+      .select('*')
+      .order('created_at', { ascending: false });
+    if (error || !data) return null;
+    return data.map(mapDbWithdrawalToWithdrawal);
+  } catch (err) {
+    console.warn('[supabase] Exception in fetchWithdrawalsFromSupabase:', err);
+    return null;
+  }
+}
+
+export async function upsertWithdrawalInSupabase(w: WithdrawalRequest): Promise<boolean> {
+  if (!isSupabaseConfigured) return false;
+  try {
+    const { error } = await supabase
+      .from('withdrawals')
+      .upsert(mapWithdrawalToDbWithdrawal(w), { onConflict: 'id' });
+    if (error) {
+      console.warn('[supabase] Failed to upsert withdrawal:', error.message);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('[supabase] Exception in upsertWithdrawalInSupabase:', err);
+    return false;
+  }
+}
+
+// ─── Loans Database Operations ───
+
+export function mapDbLoanToLoan(row: any): LoanApplication {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    amount: typeof row.amount === 'number' ? row.amount : parseFloat(row.amount || '0'),
+    purpose: row.purpose || '',
+    duration: row.duration || '',
+    status: (row.status || 'pending') as LoanApplication['status'],
+    interestRate: row.interest_rate !== undefined && row.interest_rate !== null
+      ? (typeof row.interest_rate === 'number' ? row.interest_rate : parseFloat(row.interest_rate))
+      : undefined,
+    approvedAt: row.approved_at || undefined,
+    createdAt: row.created_at || new Date().toISOString(),
+  };
+}
+
+export function mapLoanToDbLoan(loan: Partial<LoanApplication>): Record<string, any> {
+  const mapped: Record<string, any> = {};
+  if (loan.id !== undefined) mapped.id = loan.id;
+  if (loan.userId !== undefined) mapped.user_id = loan.userId;
+  if (loan.amount !== undefined) mapped.amount = loan.amount;
+  if (loan.purpose !== undefined) mapped.purpose = loan.purpose;
+  if (loan.duration !== undefined) mapped.duration = loan.duration;
+  if (loan.status !== undefined) mapped.status = loan.status;
+  if (loan.interestRate !== undefined) mapped.interest_rate = loan.interestRate;
+  if (loan.approvedAt !== undefined) mapped.approved_at = loan.approvedAt;
+  if (loan.createdAt !== undefined) mapped.created_at = loan.createdAt;
+  return mapped;
+}
+
+export async function fetchLoansFromSupabase(): Promise<LoanApplication[] | null> {
+  if (!isSupabaseConfigured) return null;
+  try {
+    const { data, error } = await supabase
+      .from('loans')
+      .select('*')
+      .order('created_at', { ascending: false });
+    if (error || !data) return null;
+    return data.map(mapDbLoanToLoan);
+  } catch (err) {
+    console.warn('[supabase] Exception in fetchLoansFromSupabase:', err);
+    return null;
+  }
+}
+
+export async function upsertLoanInSupabase(loan: LoanApplication): Promise<boolean> {
+  if (!isSupabaseConfigured) return false;
+  try {
+    const { error } = await supabase
+      .from('loans')
+      .upsert(mapLoanToDbLoan(loan), { onConflict: 'id' });
+    if (error) {
+      console.warn('[supabase] Failed to upsert loan:', error.message);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('[supabase] Exception in upsertLoanInSupabase:', err);
+    return false;
+  }
+}
+
+// ─── Beneficiaries Database Operations ───
+
+export function mapDbBeneficiaryToBeneficiary(row: any): Beneficiary {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    name: row.name || '',
+    bankName: row.bank_name || '',
+    accountNumber: row.account_number || '',
+    routingNumber: row.routing_number || undefined,
+    swiftCode: row.swift_code || undefined,
+    isFavorite: Boolean(row.is_favorite),
+    createdAt: row.created_at || new Date().toISOString(),
+  };
+}
+
+export function mapBeneficiaryToDbBeneficiary(b: Partial<Beneficiary>): Record<string, any> {
+  const mapped: Record<string, any> = {};
+  if (b.id !== undefined) mapped.id = b.id;
+  if (b.userId !== undefined) mapped.user_id = b.userId;
+  if (b.name !== undefined) mapped.name = b.name;
+  if (b.bankName !== undefined) mapped.bank_name = b.bankName;
+  if (b.accountNumber !== undefined) mapped.account_number = b.accountNumber;
+  if (b.routingNumber !== undefined) mapped.routing_number = b.routingNumber;
+  if (b.swiftCode !== undefined) mapped.swift_code = b.swiftCode;
+  if (b.isFavorite !== undefined) mapped.is_favorite = b.isFavorite;
+  if (b.createdAt !== undefined) mapped.created_at = b.createdAt;
+  return mapped;
+}
+
+export async function fetchBeneficiariesFromSupabase(): Promise<Beneficiary[] | null> {
+  if (!isSupabaseConfigured) return null;
+  try {
+    const { data, error } = await supabase
+      .from('beneficiaries')
+      .select('*')
+      .order('created_at', { ascending: false });
+    if (error || !data) return null;
+    return data.map(mapDbBeneficiaryToBeneficiary);
+  } catch (err) {
+    console.warn('[supabase] Exception in fetchBeneficiariesFromSupabase:', err);
+    return null;
+  }
+}
+
+export async function upsertBeneficiaryInSupabase(b: Beneficiary): Promise<boolean> {
+  if (!isSupabaseConfigured) return false;
+  try {
+    const { error } = await supabase
+      .from('beneficiaries')
+      .upsert(mapBeneficiaryToDbBeneficiary(b), { onConflict: 'id' });
+    if (error) {
+      console.warn('[supabase] Failed to upsert beneficiary:', error.message);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('[supabase] Exception in upsertBeneficiaryInSupabase:', err);
+    return false;
+  }
+}
+
+export async function deleteBeneficiaryInSupabase(beneficiaryId: string): Promise<boolean> {
+  if (!isSupabaseConfigured) return false;
+  try {
+    const { error } = await supabase
+      .from('beneficiaries')
+      .delete()
+      .eq('id', beneficiaryId);
+    if (error) {
+      console.warn('[supabase] Failed to delete beneficiary:', error.message);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('[supabase] Exception in deleteBeneficiaryInSupabase:', err);
+    return false;
+  }
+}
+
+// ─── App Settings & Admin Assignments Database Operations ───
+
+export async function fetchAppSettingsFromSupabase(): Promise<AppSettings | null> {
+  if (!isSupabaseConfigured) return null;
+  try {
+    const { data, error } = await supabase
+      .from('app_settings')
+      .select('settings')
+      .eq('id', 'default')
+      .limit(1);
+    if (error || !data || data.length === 0) return null;
+    return (data[0]?.settings as AppSettings) || null;
+  } catch (err) {
+    console.warn('[supabase] Exception in fetchAppSettingsFromSupabase:', err);
+    return null;
+  }
+}
+
+export async function upsertAppSettingsInSupabase(settings: AppSettings): Promise<boolean> {
+  if (!isSupabaseConfigured) return false;
+  try {
+    const { error } = await supabase
+      .from('app_settings')
+      .upsert({ id: 'default', settings, updated_at: new Date().toISOString() }, { onConflict: 'id' });
+    if (error) {
+      console.warn('[supabase] Failed to upsert app settings:', error.message);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('[supabase] Exception in upsertAppSettingsInSupabase:', err);
+    return false;
+  }
+}
+
+export async function fetchAdminAssignmentsFromSupabase(): Promise<Record<string, string[]> | null> {
+  if (!isSupabaseConfigured) return null;
+  try {
+    const { data, error } = await supabase
+      .from('app_settings')
+      .select('settings')
+      .eq('id', 'admin_assignments')
+      .limit(1);
+    if (error || !data || data.length === 0) return null;
+    return (data[0]?.settings as Record<string, string[]>) || null;
+  } catch (err) {
+    console.warn('[supabase] Exception in fetchAdminAssignmentsFromSupabase:', err);
+    return null;
+  }
+}
+
+export async function upsertAdminAssignmentsInSupabase(assignments: Record<string, string[]>): Promise<boolean> {
+  if (!isSupabaseConfigured) return false;
+  try {
+    const { error } = await supabase
+      .from('app_settings')
+      .upsert({ id: 'admin_assignments', settings: assignments, updated_at: new Date().toISOString() }, { onConflict: 'id' });
+    if (error) {
+      console.warn('[supabase] Failed to upsert admin assignments:', error.message);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('[supabase] Exception in upsertAdminAssignmentsInSupabase:', err);
     return false;
   }
 }

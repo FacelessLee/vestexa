@@ -2488,6 +2488,144 @@
   ],
   "notifications": [
     {
+      "id": "1789566431798-ugonwgb2f",
+      "userId": "user-bill",
+      "title": "Corporate Dividend Credit",
+      "message": "Incoming corporate yield of $11,250 has been settled to your treasury account.",
+      "type": "success",
+      "isRead": true,
+      "createdAt": "2026-09-16T13:47:11.798+00:00",
+      "updatedAt": "2026-12-08T09:59:48.353+00:00"
+    },
+    {
+      "id": "1796723824365-ti8xilyke",
+      "userId": "user-stonebridge",
+      "title": "ROI Credited",
+      "message": "You earned $1260.00 from your Balanced Growth Matrix!",
+      "type": "success",
+      "isRead": false,
+      "createdAt": "2026-12-08T09:57:04.365+00:00",
+      "updatedAt": "2026-12-08T09:57:04.365+00:00"
+    },
+    {
+      "id": "transaction-automated-1796723824356-7i08s18cq-successful",
+      "userId": "user-stonebridge",
+      "title": "Transaction Successful",
+      "message": "The transaction for 1260 completed successfully. ROI Payout — Balanced Growth Matrix (4.2%)",
+      "type": "success",
+      "isRead": false,
+      "transactionId": "automated-1796723824356-7i08s18cq",
+      "eventType": "successful",
+      "createdAt": "2026-12-08T09:57:04.364+00:00",
+      "updatedAt": "2026-12-08T09:57:04.364+00:00"
+    },
+    {
+      "id": "transaction-automated-1796723824356-7i08s18cq-credit",
+      "userId": "user-stonebridge",
+      "title": "Credit Received",
+      "message": "Credit of 1260 recorded. ROI Payout — Balanced Growth Matrix (4.2%)",
+      "type": "success",
+      "isRead": false,
+      "transactionId": "automated-1796723824356-7i08s18cq",
+      "eventType": "credit",
+      "createdAt": "2026-12-08T09:57:04.362+00:00",
+      "updatedAt": "2026-12-08T09:57:04.362+00:00"
+    },
+    {
+      "id": "1796723824238-40zn7nm6u",
+      "userId": "user-stonebridge",
+      "title": "ROI Credited",
+      "message": "You earned $1260.00 from your Balanced Growth Matrix!",
+      "type": "success",
+      "isRead": false,
+      "createdAt": "2026-12-08T09:57:04.238+00:00",
+      "updatedAt": "2026-12-08T09:57:04.238+00:00"
+    },
+    {
+      "id": "transaction-automated-1796723824234-ymetcqxs3-successful",
+      "userId": "user-stonebridge",
+      "title": "Transaction Successful",
+      "message": "The transaction for 1260 completed successfully. ROI Payout — Balanced Growth Matrix (4.2%)",
+      "type": "success",
+      "isRead": false,
+      "transactionId": "automated-1796723824234-ymetcqxs3",
+      "eventType": "successful",
+      "createdAt": "2026-12-08T09:57:04.236+00:00",
+      "updatedAt": "2026-12-08T09:57:04.236+00:00"
+    },
+    {
+      "id": "transaction-automated-1796723824234-ymetcqxs3-credit",
+      "userId": "user-stonebridge",
+      "title": "Credit Received",
+      "message": "Credit of 1260 recorded. ROI Payout — Balanced Growth Matrix (4.2%)",
+      "type": "success",
+      "isRead": false,
+      "transactionId": "automated-1796723824234-ymetcqxs3",
+      "eventType": "credit",
+      "createdAt": "2026-12-08T09:57:04.235+00:00",
+      "updatedAt": "2026-12-08T09:57:04.235+00:00"
+    },
+    {
+      "id": "1796723824122-bsj6pyse1",
+      "userId": "user-bill",
+      "title": "Corporate Dividend Credit",
+      "message": "Incoming corporate yield of $11,250 has been settled to your treasury account.",
+      "type": "success",
+      "isRead": false,
+      "createdAt": "2026-12-08T09:57:04.122+00:00",
+      "updatedAt": "2026-12-08T09:57:04.122+00:00"
+    },
+    {
+      "id": "1796723824121-wcpttlq0l",
+      "userId": "user-stonebridge",
+      "title": "Security Verification Verified",
+      "message": "Your Level 3 KYC documents were verified by compliance desk.",
+      "type": "info",
+      "isRead": false,
+      "createdAt": "2026-12-08T09:57:04.121+00:00",
+      "updatedAt": "2026-12-08T09:57:04.121+00:00"
+    },
+    {
+      "id": "1796723824119-fp8elaq7d",
+      "userId": "user-stonebridge",
+      "title": "Portfolio Optimization Complete",
+      "message": "Your Balanced Growth Matrix plan generated $1,260 in automated yield this week.",
+      "type": "success",
+      "isRead": false,
+      "createdAt": "2026-12-08T09:57:04.119+00:00",
+      "updatedAt": "2026-12-08T09:57:04.119+00:00"
+    },
+    {
+      "id": "1796723824087-ncr8q9vgn",
+      "userId": "user-stonebridge",
+      "title": "Security Verification Verified",
+      "message": "Your Level 3 KYC documents were verified by compliance desk.",
+      "type": "info",
+      "isRead": false,
+      "createdAt": "2026-12-08T09:57:04.087+00:00",
+      "updatedAt": "2026-12-08T09:57:04.087+00:00"
+    },
+    {
+      "id": "1796723824087-3xx4n4iva",
+      "userId": "user-bill",
+      "title": "Corporate Dividend Credit",
+      "message": "Incoming corporate yield of $11,250 has been settled to your treasury account.",
+      "type": "success",
+      "isRead": false,
+      "createdAt": "2026-12-08T09:57:04.087+00:00",
+      "updatedAt": "2026-12-08T09:57:04.087+00:00"
+    },
+    {
+      "id": "1796723824086-q36lsk2qw",
+      "userId": "user-stonebridge",
+      "title": "Portfolio Optimization Complete",
+      "message": "Your Balanced Growth Matrix plan generated $1,260 in automated yield this week.",
+      "type": "success",
+      "isRead": false,
+      "createdAt": "2026-12-08T09:57:04.086+00:00",
+      "updatedAt": "2026-12-08T09:57:04.086+00:00"
+    },
+    {
       "id": "notif-bill-1",
       "userId": "user-bill",
       "title": "Corporate Dividend Credit",
@@ -4832,16 +4970,6 @@
       "isRead": false,
       "createdAt": "2026-09-17T10:45:20.121+00:00",
       "updatedAt": "2026-09-17T10:45:20.121+00:00"
-    },
-    {
-      "id": "1789566431798-ugonwgb2f",
-      "userId": "user-bill",
-      "title": "Corporate Dividend Credit",
-      "message": "Incoming corporate yield of $11,250 has been settled to your treasury account.",
-      "type": "success",
-      "isRead": false,
-      "createdAt": "2026-09-16T13:47:11.798+00:00",
-      "updatedAt": "2026-09-16T13:47:11.798+00:00"
     }
   ],
   "loans": [
@@ -4930,8 +5058,8 @@
       "beneficiaries": true
     }
   },
-  "version": 1125,
-  "updatedAt": "2026-12-08T09:55:02.959Z",
+  "version": 1138,
+  "updatedAt": "2026-12-08T09:59:52.222Z",
   "deletedTransactionIds": [],
   "deletedNotificationIds": []
 }

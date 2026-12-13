@@ -71,7 +71,7 @@ export const UserSignup: React.FC = () => {
 
     setLoading(true);
 
-    setTimeout(() => {
+    setTimeout(async () => {
       const generatedAcc = `VX-${Math.floor(10000000 + Math.random() * 90000000)}`;
       const newUser = createUser({
         email: email.trim(),
@@ -96,7 +96,7 @@ export const UserSignup: React.FC = () => {
       // Grant instant welcome bonus if applicable
       processSignupBonus(newUser.id);
 
-      const user = loginUser(email.trim(), password);
+      const user = await loginUser(email.trim(), password);
       if (user) {
         // faceless-fintech workflow: navigate to PIN verification screen
         navigate('/pin');
